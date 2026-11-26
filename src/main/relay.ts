@@ -5,7 +5,7 @@
 //
 // **The wrapper is in the transcript, and that is the point.** It is what tells
 // the receiving model that another agent wrote this rather than the user, and
-// what lets the mapper draw the row as `from <name>` on every later read —
+// what lets the mapper tell the renderer who wrote the row on every later read —
 // including a reopen, where nothing but the file is left to say who sent it.
 // Read unrecognised, either one would be a `you` bubble of markup the user
 // never typed, the same lie the interrupt marker, a command's stdout, a task
@@ -20,8 +20,10 @@ export const ASK_USER_TOOL = 'mcp__vivarium__ask_user'
 export const SEND_TO_CHAT_TOOL = 'mcp__vivarium__send_to_chat'
 export const CREATE_CHAT_TOOL = 'mcp__vivarium__create_chat'
 
+import type { ChatRelay, ChatReplyStatus } from '@shared/types'
+
 /** How a turn another chat started ended, as its reply reports it. */
-export type ReplyStatus = 'done' | 'failed' | 'stopped'
+export type ReplyStatus = ChatReplyStatus
 
 export interface ChatReply {
   chat: string
@@ -30,10 +32,10 @@ export interface ChatReply {
   text: string
 }
 
-/** A relayed line, recognised: what to draw and whose name to draw it under. */
+/** A relayed line, recognised: what to draw and who wrote it. */
 export interface RelayedText {
   md: string
-  from: string
+  relay: ChatRelay
 }
 
 const MESSAGE_RE = /^<chat-message from-chat="([^"]*)" from-name="([^"]*)">\n([\s\S]*)\n<\/chat-message>$/
@@ -60,13 +62,33 @@ export function formatReplyLabel(name: string, status: ReplyStatus): string {
   return status === 'done' ? `reply · ${name}` : `reply · ${name} · ${status}`
 }
 
+/** The label a relayed row goes by where it is text, as `read_chat` reports a turn. */
+export function describeRelay(relay: ChatRelay): string {
+  return relay.dir === 'in'
+    ? `from ${relay.name}`
+    : formatReplyLabel(relay.name, relay.status ?? 'done')
+}
+
 /** Either wrapper, unwrapped; null for anything else. */
 export function readRelayed(text: string): RelayedText | null {
   const message = MESSAGE_RE.exec(text)
-  if (message) return { md: message[3], from: `from ${unescapeAttr(message[2])}` }
+  if (message) {
+    return {
+      md: message[3],
+      relay: { dir: 'in', chat: unescapeAttr(message[1]), name: unescapeAttr(message[2]) }
+    }
+  }
   const reply = REPLY_RE.exec(text)
   if (reply) {
-    return { md: reply[4], from: formatReplyLabel(unescapeAttr(reply[2]), reply[3] as ReplyStatus) }
+    return {
+      md: reply[4],
+      relay: {
+        dir: 'reply',
+        chat: unescapeAttr(reply[1]),
+        name: unescapeAttr(reply[2]),
+        status: reply[3] as ReplyStatus
+      }
+    }
   }
   return null
 }

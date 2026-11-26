@@ -125,9 +125,6 @@ const MIDNIGHT = {
    * is a meaning, not a hex.
    */
   'role-agent': '#a98fe0',
-  /** the tint on a message another chat's agent sent into this one: the
-   *  `--role-agent` violet, washed over the page the way `--you-soft` is */
-  'agent-soft': 'rgba(169,143,224,.10)',
   /**
    * The `you` row: `--role-you` washed over the page. A wash rather than a
    * raised `--card`, and with no edge at all, because the rounded card with a
@@ -242,7 +239,6 @@ const GRAPHITE: Tokens = {
   'role-you': '#9bb6a0',
   'role-stop': '#8c8a83',
   'role-agent': '#b294c9',
-  'agent-soft': 'rgba(178,148,201,.10)',
   'you-soft': 'rgba(155,182,160,.10)',
 
   // Still the one red in the app that means "this ends something" — a warm
@@ -315,7 +311,6 @@ const PAPER: Tokens = {
   'role-stop': '#78736a',
   // Dark enough to carry 11px text on cream, like every other role hue here.
   'role-agent': '#6d3c9e',
-  'agent-soft': 'rgba(109,60,158,.08)',
   'you-soft': 'rgba(31,95,139,.08)',
 
   // A step darker than the close button's red, which stays what it is on every
@@ -730,8 +725,6 @@ export const CHAT = {
   stop: 'var(--role-stop)',
   /** a subagent — its ledger header, its band line, its panel */
   agent: 'var(--role-agent)',
-  /** the tint on a `you` bubble another chat wrote (`from` / `reply ·`) */
-  agentBand: 'var(--agent-soft)',
   /**
    * a background command — the same three places a subagent has. The "process
    * is up" green under a second name rather than a new hue: a shell is a

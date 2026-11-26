@@ -1,5 +1,6 @@
 import React from 'react'
 import type { Project, Session } from '@shared/types'
+import { modelName } from '@shared/models'
 import { canMoveSession } from '@shared/projects'
 import { useStore } from '../state/store'
 import { ACCENT, MONO } from '../theme'
@@ -34,6 +35,12 @@ export function SessionRow({ project, session }: { project: Project; session: Se
   // value whenever the chat's state is replaced, which is every streamed token.
   const questions = useStore((s) => s.chats[session.id]?.questions.length ?? 0)
   const awaiting = useStore((s) => s.chats[session.id]?.awaiting.length ?? 0)
+  // What the chat runs on: its own reading once it is open (the header chip's),
+  // the pick from config before that. Chats only: a terminal agent is the TUI,
+  // which shows its own model, and Vivarium never learns it.
+  const model = useStore((s) =>
+    session.type === 'chat' ? (s.chats[session.id]?.model ?? session.model ?? null) : null
+  )
   const select = useStore((s) => s.select)
   const startRename = useStore((s) => s.startRename)
   const retitleChat = useStore((s) => s.retitleChat)
@@ -349,6 +356,24 @@ export function SessionRow({ project, session }: { project: Project; session: Se
             <Close />
           </RowBtn>
         </div>
+      )}
+
+      {/* The model, quiet and in front of every status slot, so the name is what
+          gives way when the sidebar is narrow. Hidden on hover with the status,
+          because the rename and kill buttons take that room. */}
+      {!hover && !editing && model && (
+        <span
+          title={`Model: ${model}`}
+          style={{
+            flex: 'none',
+            fontFamily: MONO,
+            fontSize: 11,
+            color: 'var(--dim)',
+            whiteSpace: 'nowrap'
+          }}
+        >
+          {modelName(model).toLowerCase()}
+        </span>
       )}
 
       {/* Its own slot, left of the status, so it sits beside working dots or the

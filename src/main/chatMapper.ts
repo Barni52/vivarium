@@ -716,6 +716,15 @@ export class ChatMapper {
       // card it just completed rather than nothing. Both sides of the wire
       // upsert these by id for exactly that reason.
       const rows = sub.feed({ ...line, parent_tool_use_id: '' }, at)
+      // The first model the agent answers on is the one it runs on, resolved,
+      // long before a synchronous agent's result says so. Returned as a changed
+      // row so it is shipped like any other; a nested agent's row goes out
+      // through its parent's sub-log the same way.
+      const task = this.taskRows.get(parentId)
+      if (task && sub.model && task.model !== sub.model) {
+        task.model = sub.model
+        touched.push(task)
+      }
       if (rows.length) {
         // Merged by id rather than pushed. The caller drains this bucket after
         // every frame, so in practice a create and its completion land in two
@@ -730,7 +739,7 @@ export class ChatMapper {
         }
         this.subagents.set(parentId, list)
       }
-      return []
+      return touched
     }
 
     switch (str(line.type)) {
@@ -992,9 +1001,10 @@ export class ChatMapper {
     }
 
     // Another chat talking: a message it sent this one, or the reply to one this
-    // one sent it. Still a `you`-role row — it opens a turn exactly as a typed
-    // message does — but drawn under the sender's name instead of `you`, and
-    // with the wrapper taken off (see main/relay.ts).
+    // one sent it. Still a `you`-role row, because it opens a turn exactly as a
+    // typed message does, but carrying `relay`, which is what the renderer draws
+    // it by (a brief or a reply card, never your wash). The wrapper is taken off
+    // (see main/relay.ts).
     const relayed = readRelayed(text)
     if (relayed) {
       this.push({
@@ -1004,7 +1014,7 @@ export class ChatMapper {
         turn: this.turn,
         kind: 'text',
         md: relayed.md,
-        from: relayed.from
+        relay: relayed.relay
       })
       return
     }
@@ -1194,6 +1204,8 @@ export class ChatMapper {
         description: str(input.description) || compact(str(input.prompt), 80),
         prompt: str(input.prompt),
         report: '',
+        model: str(input.model) || null,
+        modelNamed: !!str(input.model),
         status: 'running',
         durationMs: null,
         tools: null,
@@ -1472,6 +1484,7 @@ export class ChatMapper {
       // id an earlier pass already recovered.
       entry.agentId = str(structured?.agentId) || entry.agentId
       entry.agentType = str(structured?.agentType) || entry.agentType
+      entry.model = str(structured?.resolvedModel) || entry.model
       // **A background launch is not a finished agent.** `run_in_background`
       // returns the instant the agent starts, and this result says only that:
       // `status: "async_launched"`, no duration, no tool count, no tokens. Taking

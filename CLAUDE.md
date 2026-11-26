@@ -546,6 +546,14 @@ the reasoning.
   unrecognised level in config falls back to `DEFAULT_EFFORT` rather than being forwarded, because
   the CLI does not refuse one, it warns on stderr (unread here) and quietly uses its own. Terminal `agent` sessions get
   no effort for the same reason they get no `--model`: the TUI has its own `/effort`.
+- **What runs on a model says so, in one `ModelTag`** (`ChatLog`): chat rows in the sidebar
+  (the chat's reading, `Session.model` before it opens; never terminal agents, whose model the app
+  never learns), subagent rows and band lines, `→ chat` rows and the side panel. Dim when it is
+  the same model as the chat it runs under, `--fg` when it differs, compared with `sameModel`. A
+  task row's `model` is the call's `input.model`, then the first model its forwarded frames carry
+  (the mapper returns the task row as changed), then the result's `resolvedModel`, which is what
+  a reopen reads; the panel derives its source (set by the call, same as this chat, the agent's
+  own default) rather than storing it.
 - **The context meter is only as fresh as the last thing that asked for it**, so `set_model` asks
   too — the ceiling is a property of the model. `setModel` adopts the *resolved* id for display
   while `Session.model` keeps the **alias**, which is what `--model` needs at the next spawn.
@@ -585,7 +593,7 @@ the reasoning.
 - **"Waiting on agents" and "asks you" are facts, never read off the prose.** A chat with an
   origin naming it anywhere (directly or up a relay chain) is *owed*; `refreshAwaiting` sends that
   list as the `awaiting` chat event whenever an origin comes or goes, and an idle while owed is
-  `quiet` (the row shows a violet `→N`, the chat a "waiting on" band). `ask_user` is a non-blocking
+  `quiet` (the row shows a violet `→N`, the chat a `chats` band with each one's live step). `ask_user` is a non-blocking
   tool that only marks the turn (`Live.asking`); the next idle carries `asks` and flags "?" even
   when owed, because a question beats waiting. A question in plain prose gets no flag of its own.
 - **An open question is answered by typing, not by looking.** The store derives `questions` per
@@ -595,18 +603,32 @@ the reasoning.
   (click jumps to the row and focuses the composer) and a hollow `--accent2` count on the row,
   summed on folded folders and projects. The attention flag still clears on viewing.
 - **The mapper draws three orchestration calls as what they are**: `ask_user` as a `question`
-  row, `send_to_chat` / `create_chat` as `sent` rows (`to <name>`, the name looked up from config
-  by id). `create_chat`'s chat id is read back out of its answer, so that sentence is a contract.
+  row, `send_to_chat` / `create_chat` as `sent` rows, drawn as rows of a `→ chat` ledger (the
+  subagent box; one message's sends share it) with the target's name looked up from config by id,
+  its live step while it works, and how its reply ended. `create_chat`'s chat id is read back out
+  of its answer, so that sentence is a contract.
 - **A reply turn inherits the relay.** B, working for A, asks C; C's answer opens a turn in B
   owed to A, so a chain answers all the way back. Every path that gives up on turns (`dropQueue`,
   `close`) fails their origins out loud rather than leaving a sender waiting; replies are never
   persisted, so one landing across a restart is lost and `read_chat` is the recovery.
-- **Relayed words are the fifth thing that is not something you typed.** Both wrappers stay in
-  the transcript (the receiving model must know an agent wrote it), and the mapper unwraps them
-  into a `you`-role row carrying `from` — drawn as `from <name>` / `reply · <name>` in place of
-  `you`, with the `--role-agent` violet on the word and an `--agent-soft` wash in place of the
-  `you` one, so it never reads as something you typed. Read unrecognised, either is a bubble of
-  markup the user never typed.
+- **Relayed words are the fifth thing that is not something you typed, and the wash means you
+  typed it.** Both wrappers stay in the transcript (the receiving model must know an agent wrote
+  it), and the mapper unwraps them into a `you`-role row carrying `relay` (`in` or `reply`, the
+  other chat's id). The role stays `you` because the row opens a turn and all turn bookkeeping keys
+  on it; `relay` is what makes `LogRow` draw a bordered card (`← from <name>`, `↩ <name>
+  replied`) instead of the wash. The violet wash these used to wear read as odd messages from you
+  and is gone, token included; do not bring it back. A reply is paired with the `sent` row it
+  answers in the renderer (`relayPairs`: by chat id and turn order), never in the mapper, which
+  sees one turn at a time. A turn another chat was waiting on ends with an `answer sent to <name>`
+  line: main records it on the clock row (`delivered`, kept through the settle) and a reopen
+  derives it from the brief that opened the turn.
+- **Another chat can be read beside this one.** A `sent` row, a `chats` band line or a chat name
+  in a card opens it in the agent panel's slot (a `chat:` entry on the panel path), drawn from the
+  store's copy of that chat with `LogRow`, from the newest brief this chat sent it. Ctrl+click
+  switches chats instead.
+- **Rows that land while a chat's open is in flight are held and merged** (`heldWhileOpening` in
+  the store). The open answers with a snapshot that replaces the log, and a chat main opens for
+  an agent is written into at once, so the brief used to vanish until the turn's settle.
 - **An agent attaches MCP servers itself, and logs in with nobody at the keyboard.**
   `connect_mcp` sends `mcp_set_servers` (the Agent SDK's `setMcpServers`), which replaces only the
   servers added that way — the `--mcp-config` `vivarium` server is in a different list and is never

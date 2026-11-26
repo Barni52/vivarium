@@ -29,8 +29,8 @@ export function describeCreator(name: string | null | undefined): string | undef
  * Its parent must be `position: relative`.
  *
  * `--role-agent` violet because that hue already means "an agent did this, not
- * you" in the log (the `from <name>` rows), and because the glyph under it keeps
- * its own type hue — type and origin never share one colour. The disc behind
+ * you" in the log (the brief, reply and `→ chats` rows), and because the glyph
+ * under it keeps its own type hue — type and origin never share one colour. The disc behind
  * the star is filled with the row's own ground (`ground`), which cuts it out of
  * the glyph instead of drawing the star on top of a stroke.
  */

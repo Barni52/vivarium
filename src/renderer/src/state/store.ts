@@ -242,6 +242,7 @@ export interface ChatSessionState {
   questions: OpenQuestion[]
   /** questions waved off from the band, by id; session-only */
   dismissed: Record<string, true>
+  bandHidden: Record<string, true>
 }
 
 /**
@@ -279,7 +280,7 @@ function findOpenQuestions(c: ChatSessionState): OpenQuestion[] {
   }
   for (let i = c.entries.length - 1; i >= 0; i--) {
     const e = c.entries[i]
-    if (e.kind === 'text' && e.role === 'you' && !e.from && e.queued !== 'unsent') break
+    if (e.kind === 'text' && e.role === 'you' && !e.relay && e.queued !== 'unsent') break
     if (e.kind === 'question' && !c.dismissed[e.id]) {
       open.push({ id: e.id, rowId: e.id, text: summarizeQuestion(e.md), at: e.at })
     }
@@ -304,9 +305,23 @@ function withQuestions(c: ChatSessionState): ChatSessionState {
 /** Whether rows landing can change what is open: a question, or a message you typed. */
 function touchesQuestions(entries: ChatEntry[]): boolean {
   return entries.some(
-    (e) => e.kind === 'question' || (e.kind === 'text' && e.role === 'you' && !e.from)
+    (e) => e.kind === 'question' || (e.kind === 'text' && e.role === 'you' && !e.relay)
   )
 }
+
+/**
+ * Rows that landed while a chat's open was in flight, by session id.
+ *
+ * The open answers with a snapshot, and that snapshot replaces the log. A row
+ * main appends between taking the snapshot and the answer arriving reaches the
+ * placeholder state first and is then overwritten, and it is never sent again.
+ * That is exactly a chat another chat opens and writes into at once: the view
+ * joins main's open in progress, the snapshot predates the message, and the
+ * brief vanished until the turn's settle brought it back. The answer and the
+ * rows travel on different channels, which Electron does not order, so the
+ * rows are held here and merged into the snapshot by id when it lands.
+ */
+const heldWhileOpening = new Map<string, ChatEntry[]>()
 
 const emptyChat = (): ChatSessionState => ({
   entries: [],
@@ -327,7 +342,8 @@ const emptyChat = (): ChatSessionState => ({
   subagents: {},
   awaiting: [],
   questions: [],
-  dismissed: {}
+  dismissed: {},
+  bandHidden: {}
 })
 
 /**
@@ -625,6 +641,7 @@ export interface AppState {
   toggleBandFolded: (band: 'agents' | 'shells' | 'questions') => void
   /** wave an open question off the band without answering it, for this app session */
   dismissQuestion: (sessionId: string, questionId: string) => void
+  hideBandRow: (sessionId: string, toolUseId: string) => void
   toggleSidebar: () => void
   setTheme: (name: ThemeName) => void
   /** the next theme in `THEMES` order, wrapping — what Ctrl+Shift+T does */
@@ -1288,6 +1305,13 @@ export const useStore = create<AppState>((set, get) => ({
       const next = withQuestions({ ...c, dismissed: { ...c.dismissed, [questionId]: true } })
       return { chats: { ...s.chats, [sessionId]: next } }
     }),
+  hideBandRow: (sessionId, toolUseId) =>
+    set((s) => {
+      const c = s.chats[sessionId]
+      if (!c) return {}
+      const next = { ...c, bandHidden: { ...c.bandHidden, [toolUseId]: true as const } }
+      return { chats: { ...s.chats, [sessionId]: next } }
+    }),
   toggleSidebar: () => set((s) => ({ sidebarCollapsed: !s.sidebarCollapsed })),
 
   // The attribute (which the CSS reads and localStorage remembers) and the
@@ -1478,6 +1502,10 @@ export const useStore = create<AppState>((set, get) => ({
         return { chats: { ...s.chats, [e.sessionId]: fn(cur) } }
       })
 
+    if (e.kind === 'entries-appended' || e.kind === 'turn-settled') {
+      heldWhileOpening.get(e.sessionId)?.push(...e.entries)
+    }
+
     switch (e.kind) {
       // `total` is main's count, which is only larger than what is mounted when
       // history was clipped to the tail at open — so it grows with the log but
@@ -1605,7 +1633,10 @@ export const useStore = create<AppState>((set, get) => ({
         [sessionId]: { ...(s.chats[sessionId] ?? emptyChat()), opening: true, error: undefined }
       }
     }))
+    heldWhileOpening.set(sessionId, [])
     const res = await window.vivarium.chatOpen(projectId, sessionId, retry)
+    const held = heldWhileOpening.get(sessionId) ?? []
+    heldWhileOpening.delete(sessionId)
     if (res.ok) get().setElsewhere(sessionId, !!res.state?.elsewhere)
     set((s) => {
       const base = s.chats[sessionId] ?? emptyChat()
@@ -1615,13 +1646,14 @@ export const useStore = create<AppState>((set, get) => ({
         }
       }
       const st = res.state
+      const entries = held.length > 0 ? applyEntries(st.entries, held) : st.entries
       return {
         chats: {
           ...s.chats,
           [sessionId]: withQuestions({
             ...base,
-            entries: st.entries,
-            total: st.total,
+            entries,
+            total: Math.max(st.total, entries.length),
             todos: st.todos,
             blocking: st.blocking,
             context: st.context,

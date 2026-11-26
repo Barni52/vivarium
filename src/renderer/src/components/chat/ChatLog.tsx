@@ -1,6 +1,13 @@
 import React from 'react'
 import { createPortal } from 'react-dom'
-import type { ChatEntry, ChatToolStatus, ChatTurnTokens } from '@shared/types'
+import type {
+  ChatEntry,
+  ChatRelay,
+  ChatReplyStatus,
+  ChatToolStatus,
+  ChatTurnTokens
+} from '@shared/types'
+import { modelName, sameModel } from '@shared/models'
 import { CHAT, CHAT_TEXT as TYPE, MONO } from '../../theme'
 import { Hi } from './find'
 import { LineCounts } from '../LineCounts'
@@ -91,16 +98,13 @@ function Line({
   role,
   color,
   band = false,
-  tint,
   children
 }: {
   at: number
   role: string
   color?: string
-  /** the wash that marks a turn you started */
+  /** the wash that marks a turn you started, and nothing else */
   band?: boolean
-  /** a different wash for the band — another chat's agent writing, not you */
-  tint?: string
   children: React.ReactNode
 }): React.ReactElement {
   return (
@@ -114,7 +118,7 @@ function Line({
         // colour marking one agree, and it is a fill a log of bordered grey cards
         // has nothing else like. No edge on it: a hairline would make it one more
         // card, and a rail is what this replaced.
-        background: band ? (tint ?? CHAT.band) : undefined,
+        background: band ? CHAT.band : undefined,
         // The control radius, not the card one: a wash with no border is a
         // highlight on the page rather than an object on it.
         borderRadius: band ? CHAT.radius : undefined,
@@ -237,6 +241,16 @@ export interface LogHandlers {
   onOpenOutput: (abs: string) => void
   /** …and Preview is the separate, smaller thing beside it */
   onPreviewOutput: (abs: string) => void
+  /** scroll this log to a row */
+  onJump: (rowId: string) => void
+  /** show another chat beside the log, or close it if it is the one showing */
+  onPeekChat: (chatId: string) => void
+  /** the chat showing beside the log, so the rows that point at it can say so */
+  peekChat: string | null
+  /** switch to another chat */
+  onGoToChat: (chatId: string) => void
+  /** the model this log's chat runs on, which a subagent's model is compared with */
+  chatModel: string | null
 }
 
 /**
@@ -256,7 +270,10 @@ export const LogRow = React.memo(function LogRow({
   streaming = false,
   groupIndex = 0,
   groupSize = 1,
-  sub
+  sub,
+  pair,
+  pairStatus,
+  answered
 }: {
   entry: ChatEntry
   handlers: LogHandlers
@@ -276,20 +293,31 @@ export const LogRow = React.memo(function LogRow({
    * way, a frame re-renders only the one card whose agent sent it.
    */
   sub?: ChatEntry[]
+  /**
+   * The row on the other end of a relay, paired by chat and order in ChatView:
+   * a `sent` row's reply, or the `sent` row a reply answers. Primitives, like
+   * the group props, so the memo holds.
+   */
+  pair?: string
+  /** how a `sent` row's paired reply ended */
+  pairStatus?: ChatReplyStatus
+  /**
+   * The chat a turn row's answer went to, read off the brief that opened the
+   * turn. Only the fallback for when the clock row carries no `delivered`.
+   */
+  answered?: string
 }): React.ReactElement | null {
   switch (entry.kind) {
     case 'text':
+      // Another chat's words: a card, never the wash. The wash means you typed
+      // it, and an agent's brief or reply wearing it in another hue read as an
+      // odd message from you.
+      if (entry.role === 'you' && entry.relay) {
+        return <RelayCard entry={entry} relay={entry.relay} handlers={handlers} pair={pair} />
+      }
       if (entry.role === 'you') {
         return (
-          // A message another chat's agent wrote takes the agent violet on its
-          // role word and its wash, so it never reads as something you typed.
-          <Line
-            at={entry.at}
-            role={entry.from ?? 'you'}
-            color={entry.from ? CHAT.agent : CHAT.you}
-            tint={entry.from ? CHAT.agentBand : undefined}
-            band
-          >
+          <Line at={entry.at} role="you" color={CHAT.you} band>
             {entry.md && (
               <div
                 style={{
@@ -415,7 +443,16 @@ export const LogRow = React.memo(function LogRow({
       )
 
     case 'sent':
-      return <SentRow entry={entry} />
+      return (
+        <SentRow
+          entry={entry}
+          handlers={handlers}
+          groupIndex={groupIndex}
+          groupSize={groupSize}
+          pair={pair}
+          pairStatus={pairStatus}
+        />
+      )
 
 
     case 'ask':
@@ -681,26 +718,35 @@ export const LogRow = React.memo(function LogRow({
       // readings and no fourth, and a separate activity lane was the thing an
       // earlier variant lost on.
       return (
-        <Line at={entry.at} role="run" color={CHAT.dim2}>
-          <Card>
-            {entry.durationMs === undefined ? (
-              <>
-                <Dots />
-                <span>working ·</span>
-                <Elapsed since={entry.startedAt} />
-                <Tokens tokens={entry.tokens} />
-                {/* Discoverability for interrupt, on screen exactly when it is
-                    usable and nowhere else. */}
-                <span style={{ color: CHAT.dim3 }}>· esc interrupts</span>
-              </>
-            ) : (
-              <span>
-                done · <Elapsed since={0} until={entry.durationMs} />{' '}
-                <Tokens tokens={entry.tokens} />
-              </span>
-            )}
-          </Card>
-        </Line>
+        <>
+          <Line at={entry.at} role="run" color={CHAT.dim2}>
+            <Card>
+              {entry.durationMs === undefined ? (
+                <>
+                  <Dots />
+                  <span>working ·</span>
+                  <Elapsed since={entry.startedAt} />
+                  <Tokens tokens={entry.tokens} />
+                  {/* Discoverability for interrupt, on screen exactly when it is
+                      usable and nowhere else. */}
+                  <span style={{ color: CHAT.dim3 }}>· esc interrupts</span>
+                </>
+              ) : (
+                <span>
+                  done · <Elapsed since={0} until={entry.durationMs} />{' '}
+                  <Tokens tokens={entry.tokens} />
+                </span>
+              )}
+            </Card>
+          </Line>
+          {entry.durationMs !== undefined && (entry.delivered || answered) && (
+            <DeliveredMark
+              chat={entry.delivered?.chat ?? (answered as string)}
+              error={entry.delivered?.error}
+              handlers={handlers}
+            />
+          )}
+        </>
       )
   }
 })
@@ -1197,90 +1243,6 @@ function CompactRow({
  * The size rule is `AUTO_OPEN_LINES`, shared with the tool cards, so a one-line
  * skill still opens and nothing new has to be learned to predict which do.
  */
-/**
- * A message this chat sent another one, drawn as the mirror of the `from` row
- * that arrives in the other chat: `to <name>` in the agent violet, on the agent
- * wash. Folded to its first lines, because a brief is written for the agent
- * receiving it and is usually long; a click on the text opens it, a click on
- * the name goes to that chat.
- */
-/**
- * A folded `sent` row: three lines, enough to read what the brief is about and
- * short enough that a run handing out six of them still reads as a log.
- */
-const SENT_FOLDED: React.CSSProperties = {
-  display: '-webkit-box',
-  WebkitLineClamp: 3,
-  WebkitBoxOrient: 'vertical',
-  overflow: 'hidden'
-}
-
-function SentRow({ entry }: { entry: Extract<ChatEntry, { kind: 'sent' }> }): React.ReactElement {
-  const [open, setOpen] = React.useState(false)
-  // Looked up rather than carried: send_to_chat names a chat only by id, and a
-  // renamed chat should read as what it is called now. A deleted one keeps the
-  // name create_chat gave it, or says so.
-  const current = useStore((s) => {
-    if (!entry.chat) return null
-    for (const p of s.config.projects) {
-      const found = p.sessions.find((x) => x.id === entry.chat)
-      if (found) return found.name
-    }
-    return null
-  })
-  const select = useStore((s) => s.select)
-  const name = current ?? (entry.name || 'a deleted chat')
-  const lines = entry.md.split('\n')
-  const long = lines.length > 3 || entry.md.length > 280
-  const status =
-    entry.status === 'error'
-      ? `not sent · ${entry.error ?? 'error'}`
-      : entry.status === 'cancelled'
-        ? 'cancelled'
-        : entry.created
-          ? 'created'
-          : null
-  return (
-    <Line at={entry.at} role={`to ${name}`} color={CHAT.agent} tint={CHAT.agentBand} band>
-      <div
-        onClick={long ? () => setOpen((o) => !o) : undefined}
-        data-click={long ? '' : undefined}
-        title={long ? (open ? 'Fold the message' : 'Show the whole message') : undefined}
-        style={{
-          fontSize: TYPE.prose,
-          lineHeight: TYPE.proseLine,
-          color: CHAT.text,
-          whiteSpace: 'pre-wrap',
-          overflowWrap: 'anywhere',
-          ...(open || !long ? {} : SENT_FOLDED)
-        }}
-      >
-        <Hi>{entry.md}</Hi>
-      </div>
-      <div style={{ ...mono, fontSize: TYPE.gutter, color: CHAT.dim3, marginTop: 6, display: 'flex', gap: 12 }}>
-        {entry.chat && current && (
-          <span
-            onClick={() => select(entry.chat as string)}
-            data-click=""
-            title={`Go to ${name}`}
-            style={{ color: CHAT.agent, cursor: 'pointer' }}
-          >
-            → open {name}
-          </span>
-        )}
-        {long && (
-          <span onClick={() => setOpen((o) => !o)} data-click="" style={{ cursor: 'pointer' }}>
-            {open ? '▴ fold' : `▸ show all (${lines.length} lines)`}
-          </span>
-        )}
-        {status && (
-          <span style={{ color: entry.status === 'error' ? CHAT.danger : CHAT.dim3 }}>{status}</span>
-        )}
-      </div>
-    </Line>
-  )
-}
-
 function CmdRow({
   entry,
   handlers
@@ -1840,7 +1802,7 @@ function Ledger({
   size: number
   /** the agent panel is showing this row */
   on: boolean
-  onClick: () => void
+  onClick: (ev: React.MouseEvent) => void
   title: string
   children: React.ReactNode
 }): React.ReactElement {
@@ -1958,6 +1920,7 @@ function TaskRow({
     >
       <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0 }}>
         <span style={{ color: CHAT.text, flex: 'none' }}>{entry.agentType}</span>
+        <ModelTag model={entry.model} against={handlers.chatModel} dot />
         <span
           style={{
             flex: 1,
@@ -1979,6 +1942,409 @@ function TaskRow({
         </div>
       )}
     </Ledger>
+  )
+}
+
+/**
+ * The model something runs on, as a quiet label: `sonnet 5.5`, the header
+ * chip's reading lowercased so it reads as a tag rather than a second name.
+ *
+ * `against` is the model of the chat it runs under. The tag is dim when the two
+ * are the same model and normal text when they differ, so the agent or chat
+ * running on something else is the one that stands out, with the two greys
+ * that already exist rather than a new hue in three themes. `sameModel` is the
+ * comparison because the two are routinely different spellings (an alias the
+ * call named against the resolved id the chat reports), and it calls anything
+ * it cannot read the same, so an unknown never lights up. Nothing at all when
+ * there is no model to name.
+ */
+export function ModelTag({
+  model,
+  against,
+  dot = false
+}: {
+  model: string | null | undefined
+  against?: string | null
+  /** lead with a `·`, for a tag that follows a name on one line */
+  dot?: boolean
+}): React.ReactElement | null {
+  if (!model) return null
+  const differs = !!against && !sameModel(model, against)
+  return (
+    <span
+      title={differs ? `Model: ${model}, not this chat's ${modelName(against)}` : `Model: ${model}`}
+      style={{
+        flex: 'none',
+        fontFamily: MONO,
+        whiteSpace: 'nowrap',
+        color: differs ? CHAT.text : CHAT.dim3
+      }}
+    >
+      {dot ? '· ' : ''}
+      {modelName(model).toLowerCase()}
+    </span>
+  )
+}
+
+/**
+ * A chat's name as config has it now, or null once config no longer has it.
+ * Looked up rather than carried: send_to_chat names a chat only by id, and a
+ * renamed chat should read as what it is called now. A primitive, so the
+ * selector re-renders nothing when another part of config changes.
+ */
+function useChatName(id: string | null): string | null {
+  return useStore((s) => {
+    if (!id) return null
+    for (const p of s.config.projects) {
+      const found = p.sessions.find((x) => x.id === id)
+      if (found) return found.name
+    }
+    return null
+  })
+}
+
+/**
+ * The latest thing a chat is doing, for the `↳` line of a row that is waiting
+ * on it: the newest tool call, agent or prose line. Walks back from the end and
+ * stops at the first hit, because it runs in a store selector, on every frame
+ * any chat streams.
+ */
+export function findLatestStep(entries: ChatEntry[] | undefined): string | null {
+  if (!entries) return null
+  for (let i = entries.length - 1, seen = 0; i >= 0 && seen < 200; i--, seen++) {
+    const e = entries[i]
+    if (e.kind === 'tool') return e.title
+    if (e.kind === 'task') return `◆ ${e.agentType} ${e.description}`
+    if (e.kind === 'shell') return `$ ${e.description}`
+    if (e.kind === 'thinking') return 'thinking'
+    if (e.kind === 'text' && e.role === 'claude' && e.md.trim()) {
+      return e.md.trim().split('\n')[0].slice(0, 200)
+    }
+    if (e.kind === 'text' && e.role === 'you') return null
+  }
+  return null
+}
+
+/**
+ * Another chat's name in a row that points at it. A click shows that chat beside
+ * the log (the agent panel's slot), Ctrl+click goes to it. It stops the click,
+ * because it sits inside rows that are click targets of their own.
+ */
+function ChatLink({
+  chat,
+  name,
+  handlers
+}: {
+  chat: string
+  name: string
+  handlers: LogHandlers
+}): React.ReactElement {
+  return (
+    <span
+      onClick={(ev) => {
+        ev.stopPropagation()
+        if (ev.ctrlKey || ev.metaKey) handlers.onGoToChat(chat)
+        else handlers.onPeekChat(chat)
+      }}
+      data-click=""
+      title={`Show ${name} beside the log (Ctrl+click goes to it)`}
+      style={{
+        color: CHAT.agent,
+        cursor: 'pointer',
+        textDecoration: 'underline dotted',
+        textUnderlineOffset: 3
+      }}
+    >
+      {name}
+    </span>
+  )
+}
+
+/** Past this many lines, or `RELAY_FOLD_CHARS`, a relayed message opens folded. */
+const RELAY_FOLD_LINES = 8
+const RELAY_FOLD_CHARS = 700
+
+/**
+ * What another chat wrote into this one: a brief (`← from Multi`) or the reply
+ * to a message this chat sent (`↩ E2E Testing replied`).
+ *
+ * **A bordered card, never the wash.** The wash is what a message you typed
+ * wears and nothing else may, which is the whole fix: both of these used to be
+ * the `you` band in violet, and between Claude's prose they read as strange
+ * messages from you. The card is the ledger's box (same edge, same header) so
+ * agent traffic is one family in the log. It keeps the turn gap above it,
+ * because it still opens a turn.
+ *
+ * Folded past `RELAY_FOLD_LINES` as plain text, open as markdown: a brief is
+ * written for the agent that gets it and runs long, and a reply can be 8k.
+ */
+function RelayCard({
+  entry,
+  relay,
+  handlers,
+  pair
+}: {
+  entry: Extract<ChatEntry, { kind: 'text' }>
+  relay: ChatRelay
+  handlers: LogHandlers
+  pair?: string
+}): React.ReactElement {
+  const [open, setOpen] = React.useState(false)
+  const name = useChatName(relay.chat) ?? relay.name
+  const lines = entry.md.split('\n').length
+  const long = lines > RELAY_FOLD_LINES || entry.md.length > RELAY_FOLD_CHARS
+  const edge = `1px solid ${CHAT.borderCard}`
+  const reply = relay.dir === 'reply'
+  const outcome = relay.status === 'failed' ? 'failed' : relay.status === 'stopped' ? 'other' : 'done'
+  return (
+    <div style={{ padding: '6px 10px', marginTop: BAND_GAP }}>
+      <div style={{ border: edge, borderRadius: CHAT.radiusCard, overflow: 'hidden', background: CHAT.inset }}>
+        <div
+          style={{
+            display: 'flex',
+            gap: 8,
+            alignItems: 'center',
+            padding: '5px 12px',
+            background: CHAT.card,
+            borderBottom: edge,
+            fontFamily: MONO,
+            fontSize: TYPE.gutter,
+            lineHeight: 1.2,
+            userSelect: 'none'
+          }}
+        >
+          <span style={{ color: CHAT.dim4 }}>{clock(entry.at)}</span>
+          <span style={{ color: CHAT.agent, fontWeight: 500, minWidth: 0, ...oneLine }}>
+            {reply ? '↩ ' : '← from '}
+            <ChatLink chat={relay.chat} name={name} handlers={handlers} />
+            {reply && ' replied'}
+          </span>
+          {reply && <OutcomeChip outcome={outcome} status={relay.status ?? 'done'} />}
+          <span style={{ flex: 1 }} />
+          {!reply && (
+            <span style={{ color: CHAT.dim3, flex: 'none' }}>
+              {lines} {lines === 1 ? 'line' : 'lines'}
+            </span>
+          )}
+        </div>
+        <div
+          style={{
+            padding: '8px 12px',
+            fontSize: TYPE.prose,
+            lineHeight: TYPE.proseLine,
+            color: CHAT.text,
+            overflowWrap: 'anywhere'
+          }}
+        >
+          {open || !long ? (
+            <Md src={entry.md} />
+          ) : (
+            <div
+              style={{
+                whiteSpace: 'pre-wrap',
+                display: '-webkit-box',
+                WebkitLineClamp: RELAY_FOLD_LINES,
+                WebkitBoxOrient: 'vertical',
+                overflow: 'hidden'
+              }}
+            >
+              <Hi>{entry.md}</Hi>
+            </div>
+          )}
+        </div>
+        {(long || pair || entry.queued) && (
+          <div
+            style={{
+              display: 'flex',
+              gap: 14,
+              padding: '0 12px 8px',
+              fontFamily: MONO,
+              fontSize: TYPE.gutter,
+              color: CHAT.dim3,
+              userSelect: 'none'
+            }}
+          >
+            {long && (
+              <span onClick={() => setOpen((o) => !o)} data-click="" style={{ cursor: 'pointer' }}>
+                {open ? '▴ fold' : `▸ show all (${lines} lines)`}
+              </span>
+            )}
+            {reply && pair && (
+              <span
+                onClick={() => handlers.onJump(pair)}
+                data-click=""
+                title="Scroll to the message this answers"
+                style={{ cursor: 'pointer' }}
+              >
+                ↑ the message it answers
+              </span>
+            )}
+            {entry.queued && (
+              <span style={{ color: entry.queued === 'unsent' ? CHAT.danger : CHAT.dim3 }}>
+                {entry.queued === 'unsent' ? '⊘ not sent' : '◷ queued'}
+              </span>
+            )}
+          </div>
+        )}
+      </div>
+    </div>
+  )
+}
+
+/**
+ * A message this chat sent another one (`send_to_chat`, or the first message
+ * of a `create_chat`), as a row of a `→ chats` ledger, the box a subagent is
+ * drawn in, because handing work to a chat is the same decision as handing it
+ * to an agent. Several sends in one message share one box (ChatView's
+ * `agentGroups`).
+ *
+ * The row is the one place that says how that piece of work stands: sending,
+ * refused, working with its latest step (read off the target's own rows, which
+ * the store already holds), or how the reply ended, with a way down to it. A
+ * click shows the target beside the log, Ctrl+click goes to it. The message
+ * itself is one line here; the whole of it is the brief at the top of the
+ * target, which is what the panel shows.
+ */
+function SentRow({
+  entry,
+  handlers,
+  groupIndex,
+  groupSize,
+  pair,
+  pairStatus
+}: {
+  entry: Extract<ChatEntry, { kind: 'sent' }>
+  handlers: LogHandlers
+  groupIndex: number
+  groupSize: number
+  pair?: string
+  pairStatus?: ChatReplyStatus
+}): React.ReactElement {
+  const chat = entry.chat
+  const name = useChatName(chat) ?? (entry.name || 'a deleted chat')
+  // Only a sent message still owed a reply watches the target, so a long run
+  // of answered sends costs no selector work while another chat streams.
+  const owed = !pair && entry.status === 'ok' && !!chat
+  const activity = useStore((s) => (owed && chat ? s.activity[chat] : undefined))
+  const since = useStore((s) => (owed && chat ? s.agentSince[chat] : undefined))
+  const step = useStore((s) =>
+    owed && chat && s.activity[chat] === 'working' ? findLatestStep(s.chats[chat]?.entries) : null
+  )
+  const on = !!chat && handlers.peekChat === chat
+  const model = useStore((s) => (chat ? s.chats[chat]?.model : null))
+  const peek = entry.md.slice(0, 400).replace(/\s+/g, ' ').trim()
+  const outcome = pairStatus === 'failed' ? 'failed' : pairStatus === 'stopped' ? 'other' : 'done'
+
+  let status: React.ReactNode
+  if (entry.status === 'running') status = <span style={{ color: CHAT.dim3 }}>sending</span>
+  else if (entry.status === 'error') {
+    status = <span style={{ color: CHAT.danger, ...oneLine }}>not sent · {entry.error ?? 'error'}</span>
+  } else if (entry.status === 'cancelled') status = <span style={{ color: CHAT.dim3 }}>cancelled</span>
+  else if (pair) {
+    status = (
+      <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8, flex: 'none' }}>
+        <OutcomeChip outcome={outcome} status={pairStatus ?? 'done'} />
+        <span
+          onClick={(ev) => {
+            ev.stopPropagation()
+            handlers.onJump(pair)
+          }}
+          data-click=""
+          title="Scroll to the reply"
+          style={{ color: CHAT.dim2, cursor: 'pointer' }}
+        >
+          reply ↓
+        </span>
+      </span>
+    )
+  } else if (activity === 'working') {
+    status = (
+      <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8, flex: 'none', color: CHAT.dim2 }}>
+        <Dots color={CHAT.agent} />
+        working{since ? <> · <Elapsed since={since} /></> : null}
+      </span>
+    )
+  } else if (activity === 'waiting') {
+    status = <span style={{ color: CHAT.hold }}>asking you</span>
+  } else status = <span style={{ color: CHAT.dim3 }}>no reply yet</span>
+
+  return (
+    <Ledger
+      at={entry.at}
+      hue={CHAT.agent}
+      glyph="→"
+      label={groupSize > 1 ? `chats · ${groupSize}` : 'chat'}
+      index={groupIndex}
+      size={groupSize}
+      on={on}
+      onClick={(ev) => {
+        if (!chat) return
+        if (ev.ctrlKey || ev.metaKey) handlers.onGoToChat(chat)
+        else handlers.onPeekChat(chat)
+      }}
+      title={
+        !chat
+          ? 'The chat was never created'
+          : on
+            ? 'Showing beside the log — click to close it'
+            : `Show ${name} beside the log (Ctrl+click goes to it)`
+      }
+    >
+      <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0 }}>
+        <span style={{ color: CHAT.text, flex: 'none' }}>{name}</span>
+        <ModelTag model={model} against={handlers.chatModel} dot />
+        {entry.created && <span style={{ color: CHAT.dim3, flex: 'none' }}>created</span>}
+        <span style={{ flex: 1 }} />
+        {status}
+      </div>
+      {peek && (
+        <div style={{ ...oneLine, color: CHAT.dim3, marginTop: 3 }}>
+          <Hi>{peek}</Hi>
+        </div>
+      )}
+      {owed && activity === 'working' && (
+        <div style={{ ...oneLine, color: CHAT.dim2, marginTop: 3 }}>↳ {step ?? 'starting…'}</div>
+      )}
+    </Ledger>
+  )
+}
+
+/**
+ * Under a finished turn another chat was waiting on: where its answer went.
+ * In the chat that did the work this is the one sign the answer left at all,
+ * because that turn ends quiet (no flag, no badge) by design. Main says so for
+ * a turn it delivered or failed to deliver; a reopened conversation has only
+ * the brief that opened the turn to go on, so that is the fallback.
+ */
+function DeliveredMark({
+  chat,
+  error,
+  handlers
+}: {
+  chat: string
+  error?: string
+  handlers: LogHandlers
+}): React.ReactElement {
+  const name = useChatName(chat) ?? 'a deleted chat'
+  return (
+    <div
+      style={{
+        ...mono,
+        fontSize: TYPE.gutter,
+        padding: '0 10px 6px',
+        display: 'flex',
+        gap: 6,
+        color: error ? CHAT.danger : CHAT.dim2,
+        userSelect: 'none'
+      }}
+    >
+      <span style={{ color: error ? CHAT.danger : CHAT.agent }}>↪</span>
+      <span style={{ minWidth: 0, ...oneLine }}>
+        {error ? 'answer not delivered to ' : 'answer sent to '}
+        <ChatLink chat={chat} name={name} handlers={handlers} />
+        {error && ` · ${error}`}
+      </span>
+    </div>
   )
 }
 

@@ -12,6 +12,7 @@ import type {
   ChatEvent,
   ChatModelOption,
   ChatOpenResult,
+  ChatRelay,
   ChatRewindRange,
   ChatRewindResult,
   ChatShellOutput,
@@ -26,7 +27,7 @@ import { isHostProject } from '@shared/projects'
 import type { DockerService } from './docker'
 import type { SessionLeases } from './instance'
 import {
-  formatReplyLabel,
+  describeRelay,
   wrapMessage,
   wrapReply,
   type ChatReply,
@@ -288,6 +289,34 @@ function mergeById(existing: ChatEntry[], incoming: ChatEntry[]): ChatEntry[] {
     else out.push(e)
   }
   return out
+}
+
+function keepEndedRows(settled: ChatEntry[], before: ChatEntry[]): void {
+  const ended = new Map<string, ChatEntry>()
+  for (const e of before) {
+    if ((e.kind === 'task' || e.kind === 'shell') && !e.running) ended.set(e.toolUseId, e)
+  }
+  for (const e of settled) {
+    if (e.kind === 'task' && e.running) {
+      const was = ended.get(e.toolUseId)
+      if (was?.kind !== 'task') continue
+      e.running = false
+      e.status = was.status
+      e.durationMs = was.durationMs ?? e.durationMs
+      e.tools = was.tools ?? e.tools
+      e.tokens = was.tokens ?? e.tokens
+      e.report = e.report || was.report
+    } else if (e.kind === 'shell' && e.running) {
+      const was = ended.get(e.toolUseId)
+      if (was?.kind !== 'shell') continue
+      e.running = false
+      e.status = was.status
+      e.summary = was.summary || e.summary
+      e.exitCode = was.exitCode ?? e.exitCode
+      e.endedAt = was.endedAt ?? e.endedAt
+      e.outputFile = was.outputFile ?? e.outputFile
+    }
+  }
 }
 
 /**
@@ -1652,6 +1681,7 @@ export class ChatService {
     // from disk, so a settled turn and a reopened one draw identically.
     const clock = l.entries.filter((e) => e.turn === turn && e.kind === 'turn')
     const settled = [...mapper.entries, ...clock]
+    keepEndedRows(settled, l.entries)
     // Dropped by id as well as by turn. A transcript line can be mapped under
     // one turn and then again under another — a `set_model` writes a `Set model
     // to …` line **between** turns, which no settle has accounted for, so the
@@ -2444,7 +2474,7 @@ export class ChatService {
     if (origin) {
       l.origins.delete(turn)
       const status: ReplyStatus = aborted ? 'stopped' : f.is_error === true ? 'failed' : 'done'
-      this.deliverReply(origin, l, status, str(f.result))
+      this.deliverReply(origin, l, status, str(f.result), turn)
       this.refreshAwaiting()
     }
 
@@ -2805,7 +2835,7 @@ export class ChatService {
 
   /**
    * A message from another chat: wrapped so the receiving model knows an agent
-   * wrote it (main/relay.ts), drawn under the sender's name, and — `origin` —
+   * wrote it (main/relay.ts), drawn as a brief card from the sender, and — `origin` —
    * owed back to whoever is waiting when its turn ends. Otherwise exactly a
    * typed message, queue and all: a message landing on a busy chat waits its
    * turn rather than being steered into one (see Live.queue).
@@ -2813,7 +2843,8 @@ export class ChatService {
   sendFromAgent(sessionId: string, text: string, from: AgentSender, origin: TurnOrigin): boolean {
     const l = this.live.get(sessionId)
     if (!l?.proc) return false
-    this.enqueue(l, wrapMessage(from.id, from.name, text), text, [], `from ${from.name}`, origin)
+    const relay: ChatRelay = { dir: 'in', chat: from.id, name: from.name }
+    this.enqueue(l, wrapMessage(from.id, from.name, text), text, [], relay, origin)
     return true
   }
 
@@ -2839,7 +2870,7 @@ export class ChatService {
     const turns = new Map<number, string[]>()
     for (const e of l.entries) {
       if (e.kind !== 'text' || !e.md.trim()) continue
-      const who = e.role === 'you' ? (e.from ?? 'you') : 'claude'
+      const who = e.role === 'you' ? (e.relay ? describeRelay(e.relay) : 'you') : 'claude'
       const lines = turns.get(e.turn) ?? []
       lines.push(`[${who}]\n${e.md.trim()}`)
       turns.set(e.turn, lines)
@@ -2865,18 +2896,41 @@ export class ChatService {
    * app is quitting, when writing into a pipe about to be closed would only
    * leave a half-run turn in the sender's transcript.
    */
-  private deliverReply(origin: TurnOrigin, l: Live, status: ReplyStatus, text: string): void {
+  private deliverReply(
+    origin: TurnOrigin,
+    l: Live,
+    status: ReplyStatus,
+    text: string,
+    turn?: number
+  ): void {
     if (this.quitting) return
     const sender = this.live.get(origin.sender)
-    if (!sender?.proc || sender.closing) return
+    if (!sender?.proc || sender.closing) {
+      if (turn !== undefined) this.markDelivered(l, turn, origin.sender, 'the chat is closed')
+      return
+    }
     const whole = text.trim() || '(no text in the reply)'
     const clipped =
       whole.length > REPLY_MAX_CHARS
         ? `${whole.slice(0, REPLY_MAX_CHARS)}\n\n[clipped at ${REPLY_MAX_CHARS} characters; read_chat has the rest]`
         : whole
     const reply: ChatReply = { chat: l.session.id, name: l.session.name, status, text: clipped }
-    const label = formatReplyLabel(reply.name, status)
-    this.enqueue(sender, wrapReply(reply), clipped, [], label, origin.relay)
+    const relay: ChatRelay = { dir: 'reply', chat: reply.chat, name: reply.name, status }
+    this.enqueue(sender, wrapReply(reply), clipped, [], relay, origin.relay)
+    if (turn !== undefined) this.markDelivered(l, turn, origin.sender)
+  }
+
+  /**
+   * Note on a turn's clock row where its answer went, so the chat that did the
+   * work can say so under it (see the `turn` entry's `delivered`). Nothing when
+   * the turn has no clock, which an aborted one may not: the renderer then
+   * falls back to the brief that opened the turn.
+   */
+  private markDelivered(l: Live, turn: number, chat: string, error?: string): void {
+    const clock = l.entries.find((e) => e.turn === turn && e.kind === 'turn')
+    if (clock?.kind !== 'turn') return
+    clock.delivered = error ? { chat, error } : { chat }
+    this.upsert(l, [clock])
   }
 
   /**
@@ -2940,14 +2994,14 @@ export class ChatService {
    * The one way a message enters a chat. `written` is what reaches the pipe,
    * `shown` what the optimistic row says until the settle replaces it with the
    * mapper's reading of the same line — which, for a relayed one, unwraps to
-   * the same text under the same label.
+   * the same text with the same `relay`.
    */
   private enqueue(
     l: Live,
     written: string,
     shown: string,
     attachments: ChatAttachment[],
-    from?: string,
+    relay?: ChatRelay,
     origin?: TurnOrigin | null
   ): void {
     // The number is taken now whether or not the turn starts now: it is what
@@ -2970,7 +3024,7 @@ export class ChatService {
         kind: 'text',
         md: shown,
         queued: queued ? 'waiting' : undefined,
-        from,
+        relay,
         // The picture is on screen from the moment you press Enter, not from the
         // settle a turn later: the bytes are right here in the attachment, so
         // they go into the same store the transcript's copy will land in. The

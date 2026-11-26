@@ -7,13 +7,14 @@ import type {
   ChatEffort,
   ChatModelOption,
   ChatQuestion,
+  ChatReplyStatus,
   ChatShellOutput,
   ChatTodo,
   MountNode,
   Project,
   Session
 } from '@shared/types'
-import { DEFAULT_EFFORT, EFFORT_LEVELS, modelName, modelOptionLabel } from '@shared/models'
+import { DEFAULT_EFFORT, EFFORT_LEVELS, modelName, modelOptionLabel, sameModel } from '@shared/models'
 import { isHostProject } from '@shared/projects'
 import {
   AGENT_PANEL_MIN,
@@ -23,7 +24,7 @@ import {
 } from '../../state/store'
 import { outputFileFrom } from '../../outputPaths'
 import { CHAT, CHAT_EDGE as EDGE, CHAT_TEXT as TYPE, MONO, ctxColor } from '../../theme'
-import { formatElapsed } from '../Elapsed'
+import { Elapsed, formatElapsed } from '../Elapsed'
 import { HeldElsewhere } from '../HeldElsewhere'
 import {
   Check,
@@ -37,7 +38,15 @@ import {
   ZoomIn,
   ZoomOut
 } from '../Icons'
-import { AgentStatus, LogRow, ShellStatus, agentProgress, type LogHandlers } from './ChatLog'
+import {
+  AgentStatus,
+  LogRow,
+  ShellStatus,
+  ModelTag,
+  agentProgress,
+  findLatestStep,
+  type LogHandlers
+} from './ChatLog'
 import { FindContext, matcherFor, searchTextOf, type FindQuery } from './find'
 import { Md, Preview, clock as clockOf } from './Markdown'
 import { chipForNode, flattenTree, routeFile, type PendingChip } from './attach'
@@ -314,6 +323,14 @@ export const ChatView = React.memo(function ChatView({
     // this view, so the two ends of that rule are this line and the effect below.
     useStore.getState().closeOutputPanel()
   }, [])
+  /**
+   * Another chat shown in the panel's slot, beside the log: a chat this one
+   * handed work to, read without leaving this one. It rides on the same path
+   * as an agent, under `PEEK`, so the slot's one-at-a-time rule and the Output
+   * panel's handover hold for it with nothing added.
+   */
+  const peekChat = agentStack[0]?.startsWith(PEEK) ? agentStack[0].slice(PEEK.length) : null
+  const openPeek = React.useCallback((chatId: string) => openAgent(`${PEEK}${chatId}`), [openAgent])
 
   const outputOpen = useStore((s) => s.outputOpen)
   const outputFolder = useStore((s) => s.config.sharedOutputFolder)
@@ -771,12 +788,14 @@ export const ChatView = React.memo(function ChatView({
     }
     return sent >= 0 ? sent : clocked
   }, [entries])
+  const bandHidden = chat?.bandHidden
   const bandAgents = React.useMemo(
     () =>
       entries.filter(
-        (e): e is TaskEntry => e.kind === 'task' && (!!e.running || e.turn === bandTurn)
+        (e): e is TaskEntry =>
+          e.kind === 'task' && (!!e.running || e.turn === bandTurn) && !bandHidden?.[e.toolUseId]
       ),
-    [entries, bandTurn]
+    [entries, bandTurn, bandHidden]
   )
   /**
    * The shells band, on the agents band's rule exactly: everything still
@@ -786,13 +805,15 @@ export const ChatView = React.memo(function ChatView({
   const bandShells = React.useMemo(
     () =>
       entries.filter(
-        (e): e is ShellEntry => e.kind === 'shell' && (e.running || e.turn === bandTurn)
+        (e): e is ShellEntry =>
+          e.kind === 'shell' && (e.running || e.turn === bandTurn) && !bandHidden?.[e.toolUseId]
       ),
-    [entries, bandTurn]
+    [entries, bandTurn, bandHidden]
   )
   const bandsFolded = useStore((s) => s.bandsFolded)
   const toggleBandFolded = useStore((s) => s.toggleBandFolded)
   const dismissQuestion = useStore((s) => s.dismissQuestion)
+  const hideBandRow = useStore((s) => s.hideBandRow)
   const selectSession = useStore((s) => s.select)
 
   /**
@@ -828,10 +849,14 @@ export const ChatView = React.memo(function ChatView({
   )
 
   /**
-   * Agents launched together, as `{ index, size }` by row id.
+   * Agents launched together, and chats sent to together, as `{ index, size }`
+   * by row id.
    *
    * One assistant message that calls `Task` three times is one decision, and
-   * draws as one group (see TaskRow). The message is the id's first segment —
+   * draws as one group (see TaskRow); three `send_to_chat` calls in one message
+   * are the same decision made to chats (see SentRow). A group is one kind: an
+   * agent and a chat sent to by the same message are two boxes. The message is
+   * the id's first segment —
    * `<message id>#tool_use#<n>`, `textBlockId`'s spelling — and the run has to
    * be *adjacent* in draw order, which it is: a message's tool_use blocks are
    * mapped back to back, and a subagent's own work never lands in this list.
@@ -841,20 +866,85 @@ export const ChatView = React.memo(function ChatView({
     // An optimistic or synthetic id has no `#`, and is then its own message.
     const msg = (id: string): string => (id.includes('#') ? id.slice(0, id.indexOf('#')) : id)
     let run: string[] = []
+    let runKind: ChatEntry['kind'] | null = null
     const flush = (): void => {
       run.forEach((id, index) => out.set(id, { index, size: run.length }))
       run = []
     }
     for (const e of rows) {
-      if (e.kind === 'task' && run.length > 0 && msg(run[0]) === msg(e.id)) run.push(e.id)
+      const grouped = e.kind === 'task' || e.kind === 'sent'
+      if (grouped && run.length > 0 && runKind === e.kind && msg(run[0]) === msg(e.id)) run.push(e.id)
       else {
         flush()
-        if (e.kind === 'task') run.push(e.id)
+        if (grouped) {
+          run.push(e.id)
+          runKind = e.kind
+        }
       }
     }
     flush()
     return out
   }, [rows])
+
+  /**
+   * Each message this chat sent another one, paired with the reply to it, both
+   * ways round by row id: a `sent` row maps to its reply (and how it ended), a
+   * reply to the `sent` row it answers.
+   *
+   * Paired by chat and order, which is exact: a chat runs what it is sent one
+   * turn at a time in the order it arrived, so its replies come back in that
+   * order too, and a refused send never gets one. Walked in turn order rather
+   * than list order, because a settle re-appends its turn's rows at the end of
+   * the list. Nothing is persisted for this; a reopen pairs the same rows again.
+   */
+  const relayPairs = React.useMemo(() => {
+    const pairs = new Map<string, { id: string; status?: ChatReplyStatus }>()
+    const ends = entries
+      .map((e, i) => ({ e, i }))
+      .filter(({ e }) => e.kind === 'sent' || (e.kind === 'text' && e.relay?.dir === 'reply'))
+      .sort((a, b) => a.e.turn - b.e.turn || a.i - b.i)
+    const owed = new Map<string, string[]>()
+    for (const { e } of ends) {
+      if (e.kind === 'sent') {
+        if (!e.chat || e.status === 'error' || e.status === 'cancelled') continue
+        owed.set(e.chat, [...(owed.get(e.chat) ?? []), e.id])
+      } else if (e.kind === 'text' && e.relay) {
+        const sent = owed.get(e.relay.chat)?.shift()
+        if (!sent) continue
+        pairs.set(sent, { id: e.id, status: e.relay.status })
+        pairs.set(e.id, { id: sent })
+      }
+    }
+    return pairs
+  }, [entries])
+
+  /**
+   * The chat each turn opened by another chat's brief answers, by turn: what a
+   * finished turn's "answer sent to" line falls back on when its clock row has
+   * no `delivered` from main, which is every turn after a reopen.
+   */
+  const briefTurns = React.useMemo(() => {
+    const byTurn = new Map<number, string>()
+    for (const e of entries) {
+      if (e.kind === 'text' && e.relay?.dir === 'in') byTurn.set(e.turn, e.relay.chat)
+    }
+    return byTurn
+  }, [entries])
+
+  /**
+   * The chat this one is working for right now: the sender of the brief that
+   * opened its newest turn, while that turn runs. What the header says, so a
+   * chat busy with something nobody typed into it says whose work it is.
+   */
+  const ownActivity = useStore((s) => s.activity[session.id])
+  const briefSender = React.useMemo(() => {
+    let top: ChatEntry | null = null
+    for (const e of entries) {
+      if (e.kind === 'text' && e.role === 'you' && !e.queued && (!top || e.turn >= top.turn)) top = e
+    }
+    return top?.kind === 'text' && top.relay?.dir === 'in' ? top.relay.chat : null
+  }, [entries])
+  const workingFor = ownActivity === 'working' || ownActivity === 'waiting' ? briefSender : null
 
   /** How many agents each turn launched, for the outline's meta line. */
   const turnAgents = React.useMemo(() => {
@@ -1003,9 +1093,19 @@ export const ChatView = React.memo(function ChatView({
       onRetry: () => void openChat(project.id, session.id, true),
       outputFile: (seen: string) => outputFileFrom(outputFolder, seen),
       onOpenOutput: openOutputFile,
-      onPreviewOutput: previewOutput
+      onPreviewOutput: previewOutput,
+      onJump: jumpToRow,
+      onPeekChat: openPeek,
+      peekChat,
+      onGoToChat: selectSession,
+      chatModel: chat?.model ?? null
     }),
     [
+      chat?.model,
+      jumpToRow,
+      openPeek,
+      peekChat,
+      selectSession,
       outputFolder,
       openOutputFile,
       previewOutput,
@@ -1371,6 +1471,8 @@ export const ChatView = React.memo(function ChatView({
       <Header
         session={session}
         project={project}
+        workingFor={workingFor}
+        onGoToChat={selectSession}
         model={chat?.model ?? null}
         context={chat?.context ?? null}
         live={!!chat?.open && !elsewhere}
@@ -1656,6 +1758,9 @@ export const ChatView = React.memo(function ChatView({
                   groupIndex={agentGroups.get(e.id)?.index}
                   groupSize={agentGroups.get(e.id)?.size}
                   sub={e.kind === 'task' ? chat?.subagents[e.toolUseId] : undefined}
+                  pair={relayPairs.get(e.id)?.id}
+                  pairStatus={relayPairs.get(e.id)?.status}
+                  answered={e.kind === 'turn' ? briefTurns.get(e.turn) : undefined}
                 />
               </div>
             ))}
@@ -1744,6 +1849,7 @@ export const ChatView = React.memo(function ChatView({
       </div>
         {agentStack.length > 0 && chat ? (
           <AgentPanel
+            peek={peekChat}
             sessionId={session.id}
             path={agentStack}
             entries={entries}
@@ -1785,12 +1891,14 @@ export const ChatView = React.memo(function ChatView({
           {todos.length > 0 && <TodoStrip todos={todos} />}
           {bandAgents.length > 0 && (
             <AgentStrip
+              chatModel={chat?.model ?? null}
               agents={bandAgents}
               subagents={chat?.subagents ?? {}}
               open={rootAgent}
               onOpen={openAgent}
               folded={bandsFolded.agents}
               onFold={() => toggleBandFolded('agents')}
+              onHide={(id) => hideBandRow(session.id, id)}
             />
           )}
           {bandShells.length > 0 && (
@@ -1800,10 +1908,11 @@ export const ChatView = React.memo(function ChatView({
               onOpen={openAgent}
               folded={bandsFolded.shells}
               onFold={() => toggleBandFolded('shells')}
+              onHide={(id) => hideBandRow(session.id, id)}
             />
           )}
           {chat && chat.awaiting.length > 0 && (
-            <WaitingStrip chats={chat.awaiting} onOpen={selectSession} />
+            <WaitingStrip chats={chat.awaiting} open={peekChat} onPeek={openPeek} onGo={selectSession} />
           )}
           {/* A question is the one blocking card that is *not* a bar and not
               here at all — it is a row at the end of the log (see QuestionCard).
@@ -2128,6 +2237,8 @@ function placeholderFor(open: boolean, blocking: boolean, working: boolean): str
 function Header({
   session,
   project,
+  workingFor,
+  onGoToChat,
   model,
   context,
   live,
@@ -2141,6 +2252,9 @@ function Header({
 }: {
   session: Session
   project: Project
+  /** the chat whose brief this one's running turn is answering, if any */
+  workingFor: string | null
+  onGoToChat: (chatId: string) => void
   model: string | null
   context: ChatContextUsage | null
   /** the chat's process is running — what the dot on the model chip reports */
@@ -2247,6 +2361,7 @@ function Header({
         >
           {session.name}
         </span>
+        {workingFor && room > 0 && <WorkingFor chat={workingFor} onGo={onGoToChat} />}
         {room === 2 && (
           <span
             style={{
@@ -2619,13 +2734,17 @@ const BAND_ROWS = 5
  * lines each would otherwise take the log's last screenful.
  */
 function AgentStrip({
+  chatModel,
   agents,
   subagents,
   open,
   onOpen,
   folded,
-  onFold
+  onFold,
+  onHide
 }: {
+  /** the chat's own model, which each agent's is compared with */
+  chatModel: string | null
   agents: TaskEntry[]
   subagents: Record<string, ChatEntry[]>
   /** the agent the panel shows, so its line can say so */
@@ -2633,6 +2752,7 @@ function AgentStrip({
   onOpen: (toolUseId: string) => void
   folded: boolean
   onFold: () => void
+  onHide: (toolUseId: string) => void
 }): React.ReactElement {
   const ordered = [...agents.filter((a) => a.running), ...agents.filter((a) => !a.running)]
   const shown = ordered.length > BAND_ROWS ? ordered.slice(0, BAND_ROWS - 1) : ordered
@@ -2660,9 +2780,14 @@ function AgentStrip({
               ◆
             </span>
             <span style={{ color: CHAT.dim2, flex: 'none' }}>{a.agentType}</span>
+            <ModelTag model={a.model} against={chatModel} dot />
             <span style={{ ...bandText, color: a.running ? CHAT.text : CHAT.dim3 }}>{a.description}</span>
             {a.running && <span style={bandText}>↳ {p.latest ?? 'starting…'}</span>}
             <AgentStatus entry={a} liveTools={p.tools} />
+            <BandHideButton
+              title={a.running ? 'Hide from this band; it keeps running' : 'Hide from this band'}
+              onHide={() => onHide(a.toolUseId)}
+            />
           </div>
         )
       })}
@@ -2685,13 +2810,15 @@ function ShellStrip({
   open,
   onOpen,
   folded,
-  onFold
+  onFold,
+  onHide
 }: {
   shells: ShellEntry[]
   open: string | null
   onOpen: (toolUseId: string) => void
   folded: boolean
   onFold: () => void
+  onHide: (toolUseId: string) => void
 }): React.ReactElement {
   const ordered = [...shells.filter((x) => x.running), ...shells.filter((x) => !x.running)]
   const shown = ordered.length > BAND_ROWS ? ordered.slice(0, BAND_ROWS - 1) : ordered
@@ -2718,6 +2845,10 @@ function ShellStrip({
           </span>
           <span style={{ ...bandText, color: x.running ? CHAT.text : CHAT.dim3 }}>{x.description}</span>
           <ShellStatus entry={x} />
+          <BandHideButton
+            title={x.running ? 'Hide from this band; it keeps running' : 'Hide from this band'}
+            onHide={() => onHide(x.toolUseId)}
+          />
         </div>
       ))}
       {more > 0 && (
@@ -2798,48 +2929,118 @@ function OpenQuestionsBand({
 /**
  * The chats still working on something this one sent them, from main's
  * `awaiting` list: why an orchestrator that has gone quiet is not finished. One
- * line each, a click going to that chat. Not foldable: it is at most a few
- * lines and it is the answer to "is anything still happening".
+ * line each, with what that chat is doing right now. A click shows it beside
+ * the log, the way a line of the agents band opens its agent, and Ctrl+click
+ * goes to it. Not foldable: it is at most a few lines and it is the answer to
+ * "is anything still happening".
  */
 function WaitingStrip({
   chats,
-  onOpen
+  open,
+  onPeek,
+  onGo
 }: {
   chats: string[]
-  onOpen: (sessionId: string) => void
+  /** the chat showing beside the log */
+  open: string | null
+  onPeek: (chatId: string) => void
+  onGo: (chatId: string) => void
 }): React.ReactElement {
-  // The two whole maps rather than a derived array: a selector building a new
-  // array would re-render this on every store change.
-  const config = useStore((s) => s.config)
-  const activity = useStore((s) => s.activity)
-  const nameOf = (id: string): string => {
-    for (const p of config.projects) {
-      const found = p.sessions.find((x) => x.id === id)
-      if (found) return found.name
-    }
-    return 'a closed chat'
-  }
   return (
     <BandFrame
       hue={CHAT.agent}
-      label="waiting on"
-      summary={`${chats.length} ${chats.length === 1 ? 'chat' : 'chats'} working for this one`}
+      label="chats"
+      summary={`${chats.length} working for this one`}
     >
-      {chats.map((id) => {
-        const state = activity[id]
-        return (
-          <div key={id} onClick={() => onOpen(id)} data-click="" title="Go to this chat" style={bandLine}>
-            <span aria-hidden style={{ color: CHAT.agent, flex: 'none' }}>
-              →
-            </span>
-            <span style={{ ...bandText, color: CHAT.text }}>{nameOf(id)}</span>
-            <span style={{ flex: 'none', color: state === 'waiting' ? CHAT.hold : CHAT.dim3 }}>
-              {state === 'working' ? 'working' : state === 'waiting' ? 'asking you' : 'queued'}
-            </span>
-          </div>
-        )
-      })}
+      {chats.map((id) => (
+        <WaitingLine key={id} chat={id} on={open === id} onPeek={onPeek} onGo={onGo} />
+      ))}
     </BandFrame>
+  )
+}
+
+/**
+ * One chat in the waiting band. Its own component so each line holds its own
+ * selectors, every one returning a primitive: the line re-renders when *that*
+ * chat's state or latest step changes, not on every frame of every chat.
+ */
+function WaitingLine({
+  chat,
+  on,
+  onPeek,
+  onGo
+}: {
+  chat: string
+  on: boolean
+  onPeek: (chatId: string) => void
+  onGo: (chatId: string) => void
+}): React.ReactElement {
+  const name = useChatName(chat) ?? 'a closed chat'
+  const state = useStore((s) => s.activity[chat])
+  const since = useStore((s) => s.agentSince[chat])
+  const step = useStore((s) =>
+    s.activity[chat] === 'working' ? findLatestStep(s.chats[chat]?.entries) : null
+  )
+  return (
+    <div
+      onClick={(ev) => (ev.ctrlKey || ev.metaKey ? onGo(chat) : onPeek(chat))}
+      data-click=""
+      title={on ? 'Showing beside the log — click to close it' : `Show ${name} beside the log (Ctrl+click goes to it)`}
+      style={{ ...bandLine, background: on ? CHAT.hover : undefined }}
+    >
+      <span aria-hidden style={{ color: CHAT.agent, flex: 'none' }}>
+        →
+      </span>
+      <span style={{ ...bandText, flex: '0 1 auto', color: CHAT.text }}>{name}</span>
+      <span style={{ flex: 'none', color: state === 'waiting' ? CHAT.hold : CHAT.dim3 }}>
+        {state === 'working' ? (
+          <>working{since ? <> · <Elapsed since={since} /></> : null}</>
+        ) : state === 'waiting' ? (
+          'asking you'
+        ) : (
+          'queued'
+        )}
+      </span>
+      <span style={{ ...bandText, color: CHAT.dim3 }}>{step ? `↳ ${step}` : ''}</span>
+    </div>
+  )
+}
+
+/** A chat's name as config has it now, or null once config no longer has it. */
+function useChatName(id: string | null): string | null {
+  return useStore((s) => {
+    if (!id) return null
+    for (const p of s.config.projects) {
+      const found = p.sessions.find((x) => x.id === id)
+      if (found) return found.name
+    }
+    return null
+  })
+}
+
+/**
+ * The header's `working for <chat>`: this chat's running turn answers a brief
+ * another chat sent, and that turn ends quiet, so without this nothing on
+ * screen says whose work it is doing. The name goes to that chat.
+ */
+function WorkingFor({ chat, onGo }: { chat: string; onGo: (chatId: string) => void }): React.ReactElement {
+  const name = useChatName(chat) ?? 'a closed chat'
+  return (
+    <span
+      onClick={() => onGo(chat)}
+      data-click=""
+      title={`Go to ${name}`}
+      style={{
+        flex: 'none',
+        fontFamily: MONO,
+        fontSize: TYPE.gutter,
+        color: CHAT.dim3,
+        whiteSpace: 'nowrap',
+        cursor: 'pointer'
+      }}
+    >
+      working for <span style={{ color: CHAT.agent }}>{name}</span>
+    </span>
   )
 }
 
@@ -2914,6 +3115,30 @@ function BandFrame({
   )
 }
 
+function BandHideButton({ title, onHide }: { title: string; onHide: () => void }): React.ReactElement {
+  return (
+    <button
+      onClick={(e) => {
+        e.stopPropagation()
+        onHide()
+      }}
+      title={title}
+      style={{
+        flex: 'none',
+        border: 0,
+        background: 'transparent',
+        color: CHAT.dim3,
+        padding: '0 2px',
+        cursor: 'pointer',
+        fontFamily: MONO,
+        fontSize: 11.5
+      }}
+    >
+      ✕
+    </button>
+  )
+}
+
 /** One line of a band: the agents band's own line, shared by every section. */
 const bandLine: React.CSSProperties = {
   display: 'flex',
@@ -2978,6 +3203,7 @@ function findTask(
  * this is reading — a report is as much the conversation as the log is.
  */
 function AgentPanel({
+  peek,
   sessionId,
   path,
   entries,
@@ -2987,6 +3213,8 @@ function AgentPanel({
   onPath,
   onJump
 }: {
+  /** another chat to show instead of an agent (see `PEEK`) */
+  peek: string | null
   sessionId: string
   /** tool_use ids, the agent opened from the log first — the last may be a shell */
   path: string[]
@@ -3026,7 +3254,7 @@ function AgentPanel({
   React.useEffect(() => {
     const el = bodyRef.current
     if (el) el.scrollTop = 0
-    pinned.current = !!entry?.running
+    pinned.current = peek !== null || !!entry?.running
   }, [id]) // eslint-disable-line react-hooks/exhaustive-deps
 
   React.useEffect(() => {
@@ -3142,11 +3370,30 @@ function AgentPanel({
             textTransform: 'uppercase'
           }}
         >
-          {entry?.kind === 'shell' ? `$ ${entry.tool === 'monitor' ? 'monitor' : 'shell'}` : '◆ agent'}
+          {peek
+            ? '→ chat'
+            : entry?.kind === 'shell'
+              ? `$ ${entry.tool === 'monitor' ? 'monitor' : 'shell'}`
+              : '◆ agent'}
         </span>
+        {peek && (
+          <div style={{ ...bandText, display: 'flex', gap: 8 }}>
+            <PeekTitle chat={peek} />
+          </div>
+        )}
+        {peek && (
+          <span
+            onClick={() => handlers.onGoToChat(peek)}
+            data-click=""
+            title="Go to this chat"
+            style={{ flex: 'none', padding: '2px 6px', color: CHAT.dim2, cursor: 'pointer' }}
+          >
+            open chat
+          </span>
+        )}
         {/* The way back up from a nested agent. Each crumb is the agent's type,
             which is what tells two levels apart; the description is in the body. */}
-        <div style={{ ...bandText, display: 'flex', gap: 6, color: CHAT.dim3 }}>
+        <div style={{ ...bandText, display: peek ? 'none' : 'flex', gap: 6, color: CHAT.dim3 }}>
           {path.length > 1 &&
             crumbs.map((c, i) => (
               <React.Fragment key={path[i]}>
@@ -3191,7 +3438,9 @@ function AgentPanel({
         style={{ flex: 1, minHeight: 0, overflowY: 'auto' }}
       >
         <div ref={contentRef} style={{ zoom, padding: '14px 16px 28px' }}>
-          {entry?.kind === 'shell' ? (
+          {peek ? (
+            <ChatPeek key={peek} chat={peek} self={sessionId} handlers={handlers} />
+          ) : entry?.kind === 'shell' ? (
             <ShellDetail key={id} entry={entry} sessionId={sessionId} />
           ) : entry ? (
             <AgentDetail key={id} entry={entry} handlers={inner} subagents={subagents} />
@@ -3203,6 +3452,111 @@ function AgentPanel({
           )}
         </div>
       </div>
+    </div>
+  )
+}
+
+/**
+ * The prefix that marks a panel path entry as another chat rather than an
+ * agent's tool_use id. A tool_use id never starts with it (`toolu_…`).
+ */
+const PEEK = 'chat:'
+
+/** How many of the other chat's rows the panel draws at most, newest kept. */
+const PEEK_ROWS = 150
+
+/** The shown chat's name and how it stands, for the panel's header. */
+function PeekTitle({ chat }: { chat: string }): React.ReactElement {
+  const name = useChatName(chat) ?? 'a closed chat'
+  const state = useStore((s) => s.activity[chat])
+  const model = useStore((s) => s.chats[chat]?.model)
+  return (
+    <>
+      <span style={{ ...bandText, flex: '0 1 auto', color: CHAT.text }}>{name}</span>
+      <ModelTag model={model} />
+      <span style={{ flex: 'none', color: state === 'waiting' ? CHAT.hold : CHAT.dim3 }}>
+        {state === 'working' ? 'working' : state === 'waiting' ? 'asking you' : 'idle'}
+      </span>
+    </>
+  )
+}
+
+/**
+ * Another chat's log, read beside this one: what a chat this one handed work to
+ * is doing, without switching to it. Read-only, and it costs no IPC: the store
+ * already holds every open chat's rows, so these are drawn from there by the
+ * log's own `LogRow`, live as that chat streams.
+ *
+ * It starts at the newest brief this chat sent it, because that is the work
+ * this chat is waiting on; a chat that never had one shows its tail. Tool
+ * bodies and pictures are fetched for *that* chat. An agent in it does not
+ * open here (one panel, one level), and a chat name in it goes to that chat.
+ */
+function ChatPeek({
+  chat,
+  self,
+  handlers
+}: {
+  chat: string
+  /** the chat the panel belongs to, whose brief the shown log starts at */
+  self: string
+  handlers: LogHandlers
+}): React.ReactElement {
+  const entries = useStore((s) => s.chats[chat]?.entries)
+  const bodies = useStore((s) => s.chats[chat]?.bodies)
+  const images = useStore((s) => s.chats[chat]?.images)
+  const model = useStore((s) => s.chats[chat]?.model ?? null)
+  const loadBody = useStore((s) => s.loadBody)
+  const loadImage = useStore((s) => s.loadImage)
+
+  const shown = React.useMemo(() => {
+    if (!entries) return []
+    let from = -1
+    for (const e of entries) {
+      if (e.kind === 'text' && e.relay?.dir === 'in' && e.relay.chat === self) from = Math.max(from, e.turn)
+    }
+    const picked = from >= 0 ? entries.filter((e) => e.turn >= from) : entries
+    // A running clock goes last, as it does in the log (see `rows`).
+    const live = (e: ChatEntry): boolean => e.kind === 'turn' && e.durationMs === undefined
+    return [...picked.filter((e) => !live(e)), ...picked.filter(live)].slice(-PEEK_ROWS)
+  }, [entries, self])
+
+  const inner: LogHandlers = React.useMemo(
+    () => ({
+      ...handlers,
+      onExpand: (id: string) => void loadBody(chat, id),
+      onExpandTask: () => {},
+      onOpenAgent: () => {},
+      openAgent: null,
+      bodies: bodies ?? {},
+      images: images ?? {},
+      onImage: (id: string) => void loadImage(chat, id),
+      onRetry: () => {},
+      onJump: () => {},
+      onPeekChat: handlers.onGoToChat,
+      peekChat: null,
+      chatModel: model
+    }),
+    [handlers, chat, bodies, images, model, loadBody, loadImage]
+  )
+
+  if (!entries) {
+    return (
+      <div style={{ fontSize: TYPE.prose, lineHeight: TYPE.proseLine, color: CHAT.dim3 }}>
+        This chat is not open in this window, so there is nothing to show yet.
+      </div>
+    )
+  }
+  return (
+    <div style={{ margin: '0 -10px' }}>
+      {shown.map((e) => (
+        <LogRow key={e.id} entry={e} handlers={inner} />
+      ))}
+      {shown.length === 0 && (
+        <div style={{ padding: '0 10px', fontFamily: MONO, fontSize: TYPE.mono, color: CHAT.dim3 }}>
+          Nothing said yet.
+        </div>
+      )}
     </div>
   )
 }
@@ -3253,6 +3607,7 @@ function AgentDetail({
       <div style={{ marginTop: 6, fontFamily: MONO, fontSize: TYPE.mono, display: 'flex' }}>
         <AgentStatus entry={entry} liveTools={progress.tools} />
       </div>
+      <AgentModelLine entry={entry} chatModel={handlers.chatModel} />
 
       {entry.prompt && (
         <PanelSection label="asked">
@@ -3331,6 +3686,51 @@ function AgentDetail({
         )}
       </PanelSection>
     </>
+  )
+}
+
+/**
+ * The panel's account of an agent's model: which one, and where it came from.
+ *
+ * The source is what explains a surprise, and it is derived rather than
+ * stored: the call named one; or it is the chat's own model, which is what an
+ * agent that names none inherits; or it is neither, which leaves the agent
+ * type's own default (an agent definition can pin a model). A model that
+ * differs from the chat's says what the chat is on, so the two can be read
+ * side by side.
+ */
+function AgentModelLine({
+  entry,
+  chatModel
+}: {
+  entry: TaskEntry
+  chatModel: string | null
+}): React.ReactElement {
+  if (!entry.model) {
+    return (
+      <div style={{ marginTop: 6, fontFamily: MONO, fontSize: TYPE.mono, color: CHAT.dim3 }}>
+        {entry.running ? 'model not reported yet' : 'model not recorded'}
+      </div>
+    )
+  }
+  const same = !!chatModel && sameModel(entry.model, chatModel)
+  // With the chat's own model not known yet, inherited and defaulted cannot be
+  // told apart, so the line names the model and nothing it would have to guess.
+  const source = entry.modelNamed
+    ? 'set by the call'
+    : !chatModel
+      ? null
+      : same
+        ? 'same as this chat'
+        : "the agent's own default"
+  return (
+    <div style={{ marginTop: 6, fontFamily: MONO, fontSize: TYPE.mono, color: CHAT.dim3 }}>
+      <span title={entry.model} style={{ color: same ? CHAT.dim : CHAT.text }}>
+        {modelName(entry.model)}
+      </span>
+      {source && ` · ${source}`}
+      {chatModel && !same && ` · this chat is on ${modelName(chatModel)}`}
+    </div>
   )
 }
 

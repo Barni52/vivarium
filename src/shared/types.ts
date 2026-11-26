@@ -815,6 +815,23 @@ export interface ChatQuestionAnswer {
   notes?: string
 }
 
+/** How a turn another chat started ended, as its reply reports it. */
+export type ChatReplyStatus = 'done' | 'failed' | 'stopped'
+
+/**
+ * Who wrote a relayed message: `in` is another chat's message to this one,
+ * `reply` the answer to a message this chat sent. `name` is the other chat's
+ * name as the wrapper spelled it, which the renderer only falls back on when
+ * config no longer has the chat.
+ */
+export interface ChatRelay {
+  dir: 'in' | 'reply'
+  chat: string
+  name: string
+  /** only on a reply */
+  status?: ChatReplyStatus
+}
+
 interface ChatEntryBase {
   /** stable across the stream→transcript settle, so the renderer upserts by id */
   id: string
@@ -839,13 +856,15 @@ export type ChatEntry =
       chips?: ChatChip[]
       queued?: 'waiting' | 'unsent'
       /**
-       * Set on a `you`-role row that another chat wrote, not you — a message it
-       * sent (`from <name>`) or the reply to one this chat sent
-       * (`reply · <name>`). Drawn in place of the word `you`. Main derives it
-       * from the wrapper in the line itself (main/relay.ts), so it survives a
-       * reopen with nothing persisted beside the transcript.
+       * Set on a `you`-role row that another chat wrote, not you: a message it
+       * sent this one, or the reply to one this chat sent. Such a row keeps the
+       * `you` role because it opens a turn exactly as a typed message does, and
+       * every piece of turn bookkeeping keys on that; this field is what stops
+       * it being *drawn* as yours (a brief or a reply card, never the wash).
+       * Main derives it from the wrapper in the line itself (main/relay.ts), so
+       * it survives a reopen with nothing persisted beside the transcript.
        */
-      from?: string
+      relay?: ChatRelay
       /**
        * The transcript uuid of a `you` row that is never settled and so keeps
        * its optimistic `you:<turn>` id: an interrupted turn. Without it that
@@ -889,9 +908,9 @@ export type ChatEntry =
   | (ChatEntryBase & { kind: 'question'; md: string })
   /**
    * A message this chat sent another one: `send_to_chat`, or the first message
-   * `create_chat` hands the chat it makes. The mirror of a `from` row, drawn as
-   * `to <name>` in the same violet, so a brief to an agent never reads as
-   * something addressed to you.
+   * `create_chat` hands the chat it makes. Drawn as a row of a `→ chats`
+   * ledger, never in the wash a message you typed wears; its reply is paired
+   * with it in the renderer, by chat id and order.
    */
   | (ChatEntryBase & {
       kind: 'sent'
@@ -952,6 +971,17 @@ export type ChatEntry =
        */
       report: string
       reportTruncated?: boolean
+      /**
+       * The model the agent runs on. The call's own `model` alias at launch,
+       * then the resolved id: off the first frame the agent streams, and off
+       * the result's `resolvedModel` (the launch answer of a background agent,
+       * the completion of a synchronous one), which is also what a reopen
+       * reads. Null when nothing has said yet, and on old transcripts written
+       * before the CLI recorded it, for a call that named none.
+       */
+      model: string | null
+      /** the call named a model, rather than the agent inheriting or defaulting one */
+      modelNamed: boolean
       status: string
       durationMs: number | null
       tools: number | null
@@ -1063,6 +1093,15 @@ export type ChatEntry =
        * ordinary work it is.
        */
       phase?: 'compacting'
+      /**
+       * Where this turn's answer went, when another chat was waiting on it: the
+       * waiting chat's id, and why it never got there if it did not. Set by
+       * main as it hands the reply over, which is after the freeze and before
+       * the settle, and the settle keeps the clock row, so it lasts as long as
+       * the process. Replies are not persisted, so a reopen has no record and
+       * the renderer falls back to the brief that opened the turn.
+       */
+      delivered?: { chat: string; error?: string }
     })
 
 /**
