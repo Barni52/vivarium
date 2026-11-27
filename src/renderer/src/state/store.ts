@@ -240,6 +240,14 @@ export interface ChatSessionState {
    * would walk the log on every streamed token.
    */
   questions: OpenQuestion[]
+  /**
+   * How many background agents and commands of this chat are still running.
+   * What the sidebar's `→N` counts beside the chats in `awaiting`, because a
+   * chat whose turn ended on running background work is not finished: main
+   * ends that turn quiet. Derived like `questions`, only on events that can
+   * change it, never in a sidebar selector.
+   */
+  background: number
   /** questions waved off from the band, by id; session-only */
   dismissed: Record<string, true>
   bandHidden: Record<string, true>
@@ -302,6 +310,18 @@ function withQuestions(c: ChatSessionState): ChatSessionState {
   return same ? c : { ...c, questions: next }
 }
 
+/** The chat with its running background work counted again, the same object when unchanged. */
+function withBackground(c: ChatSessionState): ChatSessionState {
+  let n = 0
+  for (const e of c.entries) if ((e.kind === 'task' || e.kind === 'shell') && e.running === true) n++
+  return n === c.background ? c : { ...c, background: n }
+}
+
+/** Whether rows landing can change the background count: an agent or a command. */
+function touchesBackground(entries: ChatEntry[]): boolean {
+  return entries.some((e) => e.kind === 'task' || e.kind === 'shell')
+}
+
 /** Whether rows landing can change what is open: a question, or a message you typed. */
 function touchesQuestions(entries: ChatEntry[]): boolean {
   return entries.some(
@@ -342,6 +362,7 @@ const emptyChat = (): ChatSessionState => ({
   subagents: {},
   awaiting: [],
   questions: [],
+  background: 0,
   dismissed: {},
   bandHidden: {}
 })
@@ -1517,7 +1538,8 @@ export const useStore = create<AppState>((set, get) => ({
           const next = { ...c, entries, total: Math.max(c.total, entries.length) }
           // Only when the rows could change the answer: this event arrives for
           // every streamed token, and the walk is not free on a long run.
-          return touchesQuestions(e.entries) ? withQuestions(next) : next
+          const asked = touchesQuestions(e.entries) ? withQuestions(next) : next
+          return touchesBackground(e.entries) ? withBackground(asked) : asked
         })
         break
       case 'turn-settled':
@@ -1536,7 +1558,7 @@ export const useStore = create<AppState>((set, get) => ({
             ...c.entries.filter((x) => x.turn !== e.turn && !ids.has(x.id)),
             ...e.entries
           ]
-          return withQuestions({ ...c, entries, total: Math.max(c.total, entries.length) })
+          return withBackground(withQuestions({ ...c, entries, total: Math.max(c.total, entries.length) }))
         })
         break
       case 'blocking':
@@ -1585,7 +1607,8 @@ export const useStore = create<AppState>((set, get) => ({
           subagents: {},
           bodies: {},
           images: {},
-          questions: []
+          questions: [],
+          background: 0
         }))
         break
       case 'rewound':
@@ -1598,7 +1621,9 @@ export const useStore = create<AppState>((set, get) => ({
         // `total` is taken, not maxed: it is the only number here that can go
         // down, and `load earlier` reads it to decide whether an "earlier" exists
         // at all.
-        patch((c) => withQuestions({ ...c, entries: e.entries, total: e.total, blocking: null }))
+        patch((c) =>
+          withBackground(withQuestions({ ...c, entries: e.entries, total: e.total, blocking: null }))
+        )
         break
       case 'error':
         patch((c) => ({ ...c, error: e.error }))
@@ -1650,7 +1675,7 @@ export const useStore = create<AppState>((set, get) => ({
       return {
         chats: {
           ...s.chats,
-          [sessionId]: withQuestions({
+          [sessionId]: withBackground(withQuestions({
             ...base,
             entries,
             total: Math.max(st.total, entries.length),
@@ -1666,7 +1691,7 @@ export const useStore = create<AppState>((set, get) => ({
             reason: undefined,
             historyError: st.historyError,
             readOnly: !!st.elsewhere
-          })
+          }))
         },
         // A chat with a live process counts as live, exactly as a pty does: it is
         // what the sidebar's working indicator and TerminalHost's third render

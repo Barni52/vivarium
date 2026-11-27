@@ -291,6 +291,16 @@ function mergeById(existing: ChatEntry[], incoming: ChatEntry[]): ChatEntry[] {
   return out
 }
 
+/**
+ * Whether a background agent or command this chat launched is still running.
+ * Only rows of the log itself: a nested one belongs to an agent that is itself
+ * still running, which already answers yes. A synchronous agent cannot be
+ * running once its turn has ended, so at a turn's end this is background work.
+ */
+function hasBackgroundWork(entries: ChatEntry[]): boolean {
+  return entries.some((e) => (e.kind === 'task' || e.kind === 'shell') && e.running === true)
+}
+
 function keepEndedRows(settled: ChatEntry[], before: ChatEntry[]): void {
   const ended = new Map<string, ChatEntry>()
   for (const e of before) {
@@ -2447,11 +2457,20 @@ export class ChatService {
       // `deliverReply` below takes it): the reply goes to that chat, and the
       // sender's own turn is what tells you. And quiet when this chat is waiting
       // on others it handed work to: their answers open a turn here, and that
-      // turn's end decides again. A question card in either still flags, and so
-      // does an `ask_user` — a question beats waiting, because only you can
-      // answer it. Not after an interrupt: you are at the chat already.
+      // turn's end decides again. The same for a background agent or command
+      // still running: the CLI answers each one's end with a turn of its own, so
+      // "I'll continue when the agents finish" is not finished, and the turn
+      // that does finish is the one that tells you. A question card in any of
+      // these still flags, and so does an `ask_user` — a question beats
+      // waiting, because only you can answer it. Not after an interrupt: you
+      // are at the chat already.
       const asks = l.asking && !aborted && !l.interrupted
-      const quiet = aborted || l.interrupted || l.origins.has(turn) || l.awaiting.length > 0
+      const quiet =
+        aborted ||
+        l.interrupted ||
+        l.origins.has(turn) ||
+        l.awaiting.length > 0 ||
+        hasBackgroundWork(l.entries)
       this.setActivity(l, 'idle', quiet && !asks, false, asks)
     }
     l.interrupted = false

@@ -99,9 +99,9 @@ export function branchFolderName(branch: string): string {
 
 /**
  * A project's mounted subfolders as pathspecs relative to the repo root, the
- * ones outside the repo skipped — what the diff and the commit are both limited
- * to, since the mounts are all an agent could have changed. `hadMounts` tells
- * "no mounts, so the whole repo" apart from "mounts, none of them in the repo".
+ * ones outside the repo skipped — what a commit is limited to, since the mounts
+ * are all an agent could have changed. `hadMounts` tells "no mounts, so the
+ * whole repo" apart from "mounts, none of them in the repo".
  */
 function mountPathspecs(project: Project): { specs: string[]; hadMounts: boolean } {
   const specs: string[] = []
@@ -115,9 +115,15 @@ function mountPathspecs(project: Project): { specs: string[]; hadMounts: boolean
 
 /**
  * Fetch origin, then write a diff of the current branch vs `base` (committed
- * only, `<base>...HEAD`) into `<outputFolder>/<branch>/changes.txt`, scoped to
- * the project's mounted subfolders (folders outside the repo are ignored).
+ * only, `<base>...HEAD`) into `<outputFolder>/<branch>/changes.txt`.
  * Always writes a file so the user gets feedback even on error.
+ *
+ * **The whole repository, not the mounts.** A branch is reviewed and described
+ * as a whole, and a diff limited to the mounted folders left out every change
+ * made on the host. That is the user's decision, taken knowing what it costs:
+ * the output folder is mounted into every container, so a container agent can
+ * read backend changes in this file, which steps around the selective mounts.
+ * The commit (`commitBranchChanges`) stays limited to the mounts.
  *
  * **One folder per branch** (`branchFolderName`), so the diff and the review
  * written from it sit together and two branches never overwrite each other's.
@@ -135,36 +141,27 @@ export async function writeBranchDiff(
   const fetched = await run('git', ['fetch', 'origin', '--prune'], cwd)
   const fetchNote = fetched.code === 0 ? '' : `git fetch failed: ${fetched.stderr.trim() || 'unknown error'}`
 
-  // 2. Mounted subfolders → pathspecs relative to the repo root.
-  const { specs, hadMounts } = mountPathspecs(project)
-
-  // 3. Build + run the diff (or note that nothing is in scope).
+  // 2. Build + run the diff.
   let body: string
   let stats: DiffStats | undefined
   let files: DiffFileStat[] = []
-  if (hadMounts && specs.length === 0) {
-    body = 'No mounted folders are inside this repository; nothing to diff.'
+  const range = `${base}...HEAD`
+  const diff = await run('git', ['diff', range], cwd)
+  if (diff.code !== 0) {
+    body = `git diff failed:\n${diff.stderr.trim() || 'unknown error'}`
   } else {
-    const args = ['diff', `${base}...HEAD`]
-    if (specs.length) args.push('--', ...specs)
-    const diff = await run('git', args, cwd)
-    if (diff.code !== 0) {
-      body = `git diff failed:\n${diff.stderr.trim() || 'unknown error'}`
-    } else {
-      body = diff.stdout.trim() ? diff.stdout : 'No differences.'
-      const counted = await numstat(cwd, ['diff', '--numstat', '-z', ...args.slice(1)])
-      stats = counted?.stats
-      files = counted?.files ?? []
-    }
+    body = diff.stdout.trim() ? diff.stdout : 'No differences.'
+    const counted = await numstat(cwd, ['diff', '--numstat', '-z', range])
+    stats = counted?.stats
+    files = counted?.files ?? []
   }
 
-  // 4. Header + write changes.txt.
-  const scope = specs.length ? specs.join(', ') : hadMounts ? '(none in repo)' : '(no mounts → whole repo)'
+  // 3. Header + write changes.txt.
   const header = [
     `# Vivarium branch diff`,
     `# repo:    ${cwd}`,
     `# branch:  ${branch}  vs  ${base}`,
-    `# scope:   ${scope}`,
+    `# scope:   whole repo`,
     stats ? `# stat:    ${formatStats(stats)}` : null,
     `# generated: ${new Date().toISOString()}`,
     fetchNote ? `# note:    ${fetchNote}` : null,

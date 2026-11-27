@@ -294,7 +294,7 @@ const TOOLS = [
     description:
       "Write the diff of a project's current git branch against a base into the shared output folder, " +
       'as changes.txt in a folder named after the branch (slashes become -). Committed changes only ' +
-      '(<base>...HEAD), limited to the folders the project mounts, after fetching origin. Returns where ' +
+      '(<base>...HEAD) across the whole repository, after fetching origin. Returns where ' +
       'the file is from your chat. The review-changes-html and mr-description skills read it from there.',
     inputSchema: {
       type: 'object',

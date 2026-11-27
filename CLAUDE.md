@@ -40,10 +40,11 @@ electron-vite, three build targets, aliases `@shared` / `@renderer`.
   is per project (`resolveDiffBase`: `Project.diffBase`, then `origin/HEAD`, then the old global
   `Config.diffBase`, then `origin/master`) unless an agent names one for that one diff, and
   `isDiffBase` (`@shared/projects`) guards it, because git reads an argument starting with `-` as
-  an option. `commit_changes` stages and
-  commits on the same mount scope (`git add -A` / `git commit -- <mounts>`, so a hand-staged file
-  elsewhere stays out), only when the checkout is on the branch the agent names; it never checks
-  out and never pushes.
+  an option. **The diff covers the whole repository, not the mounts**, by the user's decision:
+  the output folder is mounted into every container, so this knowingly lets a container agent
+  read backend changes. `commit_changes` stays on the mount scope (`git add -A` / `git commit --
+  <mounts>`, so a hand-staged file elsewhere stays out), only when the checkout is on the branch
+  the agent names; it never checks out and never pushes.
 - `clipboard.ts` — Ctrl+V image paste → PNG in the project clip dir (mounted at `/clip`).
 - `claude.ts` — `ClaudeService`: npm `latest` lookup (10-min cache) + per-container version probe.
 - `host.ts` — a host project's agents and chats: which Windows `claude` to run, spawning it with
@@ -596,6 +597,12 @@ the reasoning.
   `quiet` (the row shows a violet `→N`, the chat a `chats` band with each one's live step). `ask_user` is a non-blocking
   tool that only marks the turn (`Live.asking`); the next idle carries `asks` and flags "?" even
   when owed, because a question beats waiting. A question in plain prose gets no flag of its own.
+  **A turn that ends with a background agent or command still running is quiet too**
+  (`hasBackgroundWork`): the CLI answers each one's end with a turn of its own, and that turn's
+  end decides again. The store counts them (`background`, derived like `questions`) and the
+  sidebar's `→N` is chats owed plus that count, only while the process is up. A `Monitor` that
+  never ends keeps its chat quiet for as long as it runs. Terminal agents are not covered: their
+  `Stop` hook fires regardless.
 - **An open question is answered by typing, not by looking.** The store derives `questions` per
   chat (`findOpenQuestions`): `ask_user` rows with no message *you* typed after them, plus a pending
   AskUserQuestion card. Nothing is persisted; the transcript holds the answer. Recomputed only on
