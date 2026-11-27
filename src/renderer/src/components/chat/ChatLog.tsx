@@ -3,7 +3,6 @@ import { createPortal } from 'react-dom'
 import type {
   ChatEntry,
   ChatRelay,
-  ChatReplyStatus,
   ChatToolStatus,
   ChatTurnTokens
 } from '@shared/types'
@@ -241,8 +240,6 @@ export interface LogHandlers {
   onOpenOutput: (abs: string) => void
   /** …and Preview is the separate, smaller thing beside it */
   onPreviewOutput: (abs: string) => void
-  /** scroll this log to a row */
-  onJump: (rowId: string) => void
   /** show another chat beside the log, or close it if it is the one showing */
   onPeekChat: (chatId: string) => void
   /** the chat showing beside the log, so the rows that point at it can say so */
@@ -271,9 +268,7 @@ export const LogRow = React.memo(function LogRow({
   groupIndex = 0,
   groupSize = 1,
   sub,
-  pair,
-  pairStatus,
-  answered
+  latest = false
 }: {
   entry: ChatEntry
   handlers: LogHandlers
@@ -294,26 +289,19 @@ export const LogRow = React.memo(function LogRow({
    */
   sub?: ChatEntry[]
   /**
-   * The row on the other end of a relay, paired by chat and order in ChatView:
-   * a `sent` row's reply, or the `sent` row a reply answers. Primitives, like
-   * the group props, so the memo holds.
+   * A `sent` row is this chat's newest message to its target, worked out in
+   * ChatView. Only that one shows what the target is doing now: an older one
+   * saying `working` would describe a message the target is long past.
    */
-  pair?: string
-  /** how a `sent` row's paired reply ended */
-  pairStatus?: ChatReplyStatus
-  /**
-   * The chat a turn row's answer went to, read off the brief that opened the
-   * turn. Only the fallback for when the clock row carries no `delivered`.
-   */
-  answered?: string
+  latest?: boolean
 }): React.ReactElement | null {
   switch (entry.kind) {
     case 'text':
       // Another chat's words: a card, never the wash. The wash means you typed
-      // it, and an agent's brief or reply wearing it in another hue read as an
+      // it, and another chat's message wearing it in another hue read as an
       // odd message from you.
       if (entry.role === 'you' && entry.relay) {
-        return <RelayCard entry={entry} relay={entry.relay} handlers={handlers} pair={pair} />
+        return <RelayCard entry={entry} relay={entry.relay} handlers={handlers} />
       }
       if (entry.role === 'you') {
         return (
@@ -449,8 +437,7 @@ export const LogRow = React.memo(function LogRow({
           handlers={handlers}
           groupIndex={groupIndex}
           groupSize={groupSize}
-          pair={pair}
-          pairStatus={pairStatus}
+          latest={latest}
         />
       )
 
@@ -718,35 +705,26 @@ export const LogRow = React.memo(function LogRow({
       // readings and no fourth, and a separate activity lane was the thing an
       // earlier variant lost on.
       return (
-        <>
-          <Line at={entry.at} role="run" color={CHAT.dim2}>
-            <Card>
-              {entry.durationMs === undefined ? (
-                <>
-                  <Dots />
-                  <span>working ·</span>
-                  <Elapsed since={entry.startedAt} />
-                  <Tokens tokens={entry.tokens} />
-                  {/* Discoverability for interrupt, on screen exactly when it is
-                      usable and nowhere else. */}
-                  <span style={{ color: CHAT.dim3 }}>· esc interrupts</span>
-                </>
-              ) : (
-                <span>
-                  done · <Elapsed since={0} until={entry.durationMs} />{' '}
-                  <Tokens tokens={entry.tokens} />
-                </span>
-              )}
-            </Card>
-          </Line>
-          {entry.durationMs !== undefined && (entry.delivered || answered) && (
-            <DeliveredMark
-              chat={entry.delivered?.chat ?? (answered as string)}
-              error={entry.delivered?.error}
-              handlers={handlers}
-            />
-          )}
-        </>
+        <Line at={entry.at} role="run" color={CHAT.dim2}>
+          <Card>
+            {entry.durationMs === undefined ? (
+              <>
+                <Dots />
+                <span>working ·</span>
+                <Elapsed since={entry.startedAt} />
+                <Tokens tokens={entry.tokens} />
+                {/* Discoverability for interrupt, on screen exactly when it is
+                    usable and nowhere else. */}
+                <span style={{ color: CHAT.dim3 }}>· esc interrupts</span>
+              </>
+            ) : (
+              <span>
+                done · <Elapsed since={0} until={entry.durationMs} />{' '}
+                <Tokens tokens={entry.tokens} />
+              </span>
+            )}
+          </Card>
+        </Line>
       )
   }
 })
@@ -2065,37 +2043,32 @@ const RELAY_FOLD_LINES = 8
 const RELAY_FOLD_CHARS = 700
 
 /**
- * What another chat wrote into this one: a brief (`← from Multi`) or the reply
- * to a message this chat sent (`↩ E2E Testing replied`).
+ * What another chat wrote into this one (`← from Multi`).
  *
  * **A bordered card, never the wash.** The wash is what a message you typed
- * wears and nothing else may, which is the whole fix: both of these used to be
- * the `you` band in violet, and between Claude's prose they read as strange
+ * wears and nothing else may, which is the whole fix: these used to be the
+ * `you` band in violet, and between Claude's prose they read as strange
  * messages from you. The card is the ledger's box (same edge, same header) so
  * agent traffic is one family in the log. It keeps the turn gap above it,
  * because it still opens a turn.
  *
- * Folded past `RELAY_FOLD_LINES` as plain text, open as markdown: a brief is
- * written for the agent that gets it and runs long, and a reply can be 8k.
+ * Folded past `RELAY_FOLD_LINES` as plain text, open as markdown: a message
+ * is written for the agent that gets it and runs long.
  */
 function RelayCard({
   entry,
   relay,
-  handlers,
-  pair
+  handlers
 }: {
   entry: Extract<ChatEntry, { kind: 'text' }>
   relay: ChatRelay
   handlers: LogHandlers
-  pair?: string
 }): React.ReactElement {
   const [open, setOpen] = React.useState(false)
   const name = useChatName(relay.chat) ?? relay.name
   const lines = entry.md.split('\n').length
   const long = lines > RELAY_FOLD_LINES || entry.md.length > RELAY_FOLD_CHARS
   const edge = `1px solid ${CHAT.borderCard}`
-  const reply = relay.dir === 'reply'
-  const outcome = relay.status === 'failed' ? 'failed' : relay.status === 'stopped' ? 'other' : 'done'
   return (
     <div style={{ padding: '6px 10px', marginTop: BAND_GAP }}>
       <div style={{ border: edge, borderRadius: CHAT.radiusCard, overflow: 'hidden', background: CHAT.inset }}>
@@ -2115,17 +2088,13 @@ function RelayCard({
         >
           <span style={{ color: CHAT.dim4 }}>{clock(entry.at)}</span>
           <span style={{ color: CHAT.agent, fontWeight: 500, minWidth: 0, ...oneLine }}>
-            {reply ? '↩ ' : '← from '}
+            {'← from '}
             <ChatLink chat={relay.chat} name={name} handlers={handlers} />
-            {reply && ' replied'}
           </span>
-          {reply && <OutcomeChip outcome={outcome} status={relay.status ?? 'done'} />}
           <span style={{ flex: 1 }} />
-          {!reply && (
-            <span style={{ color: CHAT.dim3, flex: 'none' }}>
-              {lines} {lines === 1 ? 'line' : 'lines'}
-            </span>
-          )}
+          <span style={{ color: CHAT.dim3, flex: 'none' }}>
+            {lines} {lines === 1 ? 'line' : 'lines'}
+          </span>
         </div>
         <div
           style={{
@@ -2152,7 +2121,7 @@ function RelayCard({
             </div>
           )}
         </div>
-        {(long || pair || entry.queued) && (
+        {(long || entry.queued) && (
           <div
             style={{
               display: 'flex',
@@ -2167,16 +2136,6 @@ function RelayCard({
             {long && (
               <span onClick={() => setOpen((o) => !o)} data-click="" style={{ cursor: 'pointer' }}>
                 {open ? '▴ fold' : `▸ show all (${lines} lines)`}
-              </span>
-            )}
-            {reply && pair && (
-              <span
-                onClick={() => handlers.onJump(pair)}
-                data-click=""
-                title="Scroll to the message this answers"
-                style={{ cursor: 'pointer' }}
-              >
-                ↑ the message it answers
               </span>
             )}
             {entry.queued && (
@@ -2198,10 +2157,12 @@ function RelayCard({
  * to an agent. Several sends in one message share one box (ChatView's
  * `agentGroups`).
  *
- * The row is the one place that says how that piece of work stands: sending,
- * refused, working with its latest step (read off the target's own rows, which
- * the store already holds), or how the reply ended, with a way down to it. A
- * click shows the target beside the log, Ctrl+click goes to it. The message
+ * The row says whether the message went (sending, refused) and, on the newest
+ * one to each chat, what that chat is doing now: working with its latest step,
+ * read off the target's own rows, which the store already holds. Nothing here
+ * waits for an answer, because none is owed: one comes, if at all, as a message
+ * of the other chat's own. A click shows the target beside the log, Ctrl+click
+ * goes to it. The message
  * itself is one line here; the whole of it is the brief at the top of the
  * target, which is what the panel shows.
  */
@@ -2210,54 +2171,34 @@ function SentRow({
   handlers,
   groupIndex,
   groupSize,
-  pair,
-  pairStatus
+  latest
 }: {
   entry: Extract<ChatEntry, { kind: 'sent' }>
   handlers: LogHandlers
   groupIndex: number
   groupSize: number
-  pair?: string
-  pairStatus?: ChatReplyStatus
+  latest: boolean
 }): React.ReactElement {
   const chat = entry.chat
   const name = useChatName(chat) ?? (entry.name || 'a deleted chat')
-  // Only a sent message still owed a reply watches the target, so a long run
-  // of answered sends costs no selector work while another chat streams.
-  const owed = !pair && entry.status === 'ok' && !!chat
-  const activity = useStore((s) => (owed && chat ? s.activity[chat] : undefined))
-  const since = useStore((s) => (owed && chat ? s.agentSince[chat] : undefined))
+  // Only the newest send to a chat watches it, so a long run of older sends
+  // costs no selector work while another chat streams.
+  const watch = latest && entry.status === 'ok' && !!chat
+  const activity = useStore((s) => (watch && chat ? s.activity[chat] : undefined))
+  const since = useStore((s) => (watch && chat ? s.agentSince[chat] : undefined))
   const step = useStore((s) =>
-    owed && chat && s.activity[chat] === 'working' ? findLatestStep(s.chats[chat]?.entries) : null
+    watch && chat && s.activity[chat] === 'working' ? findLatestStep(s.chats[chat]?.entries) : null
   )
   const on = !!chat && handlers.peekChat === chat
   const model = useStore((s) => (chat ? s.chats[chat]?.model : null))
   const peek = entry.md.slice(0, 400).replace(/\s+/g, ' ').trim()
-  const outcome = pairStatus === 'failed' ? 'failed' : pairStatus === 'stopped' ? 'other' : 'done'
 
   let status: React.ReactNode
   if (entry.status === 'running') status = <span style={{ color: CHAT.dim3 }}>sending</span>
   else if (entry.status === 'error') {
     status = <span style={{ color: CHAT.danger, ...oneLine }}>not sent · {entry.error ?? 'error'}</span>
   } else if (entry.status === 'cancelled') status = <span style={{ color: CHAT.dim3 }}>cancelled</span>
-  else if (pair) {
-    status = (
-      <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8, flex: 'none' }}>
-        <OutcomeChip outcome={outcome} status={pairStatus ?? 'done'} />
-        <span
-          onClick={(ev) => {
-            ev.stopPropagation()
-            handlers.onJump(pair)
-          }}
-          data-click=""
-          title="Scroll to the reply"
-          style={{ color: CHAT.dim2, cursor: 'pointer' }}
-        >
-          reply ↓
-        </span>
-      </span>
-    )
-  } else if (activity === 'working') {
+  else if (activity === 'working') {
     status = (
       <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8, flex: 'none', color: CHAT.dim2 }}>
         <Dots color={CHAT.agent} />
@@ -2266,7 +2207,7 @@ function SentRow({
     )
   } else if (activity === 'waiting') {
     status = <span style={{ color: CHAT.hold }}>asking you</span>
-  } else status = <span style={{ color: CHAT.dim3 }}>no reply yet</span>
+  } else status = <span style={{ color: CHAT.dim3 }}>sent</span>
 
   return (
     <Ledger
@@ -2302,49 +2243,10 @@ function SentRow({
           <Hi>{peek}</Hi>
         </div>
       )}
-      {owed && activity === 'working' && (
+      {watch && activity === 'working' && (
         <div style={{ ...oneLine, color: CHAT.dim2, marginTop: 3 }}>↳ {step ?? 'starting…'}</div>
       )}
     </Ledger>
-  )
-}
-
-/**
- * Under a finished turn another chat was waiting on: where its answer went.
- * In the chat that did the work this is the one sign the answer left at all,
- * because that turn ends quiet (no flag, no badge) by design. Main says so for
- * a turn it delivered or failed to deliver; a reopened conversation has only
- * the brief that opened the turn to go on, so that is the fallback.
- */
-function DeliveredMark({
-  chat,
-  error,
-  handlers
-}: {
-  chat: string
-  error?: string
-  handlers: LogHandlers
-}): React.ReactElement {
-  const name = useChatName(chat) ?? 'a deleted chat'
-  return (
-    <div
-      style={{
-        ...mono,
-        fontSize: TYPE.gutter,
-        padding: '0 10px 6px',
-        display: 'flex',
-        gap: 6,
-        color: error ? CHAT.danger : CHAT.dim2,
-        userSelect: 'none'
-      }}
-    >
-      <span style={{ color: error ? CHAT.danger : CHAT.agent }}>↪</span>
-      <span style={{ minWidth: 0, ...oneLine }}>
-        {error ? 'answer not delivered to ' : 'answer sent to '}
-        <ChatLink chat={chat} name={name} handlers={handlers} />
-        {error && ` · ${error}`}
-      </span>
-    </div>
   )
 }
 

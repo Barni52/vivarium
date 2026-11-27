@@ -231,8 +231,6 @@ export interface ChatSessionState {
   images: Record<string, string | null>
   /** a subagent's sub-log, by its spawning tool_use id */
   subagents: Record<string, ChatEntry[]>
-  /** the chats still working on something this one sent them, by id (main's `awaiting`) */
-  awaiting: string[]
   /**
    * The questions put to you here that you have not answered, oldest first —
    * derived, never sent: see `findOpenQuestions`. Kept on the chat rather than
@@ -242,10 +240,9 @@ export interface ChatSessionState {
   questions: OpenQuestion[]
   /**
    * How many background agents and commands of this chat are still running.
-   * What the sidebar's `→N` counts beside the chats in `awaiting`, because a
-   * chat whose turn ended on running background work is not finished: main
-   * ends that turn quiet. Derived like `questions`, only on events that can
-   * change it, never in a sidebar selector.
+   * What the sidebar's `→N` counts, because a chat whose turn ended on running
+   * background work is not finished: main ends that turn quiet. Derived like
+   * `questions`, only on events that can change it, never in a sidebar selector.
    */
   background: number
   /** questions waved off from the band, by id; session-only */
@@ -360,7 +357,6 @@ const emptyChat = (): ChatSessionState => ({
   bodies: {},
   images: {},
   subagents: {},
-  awaiting: [],
   questions: [],
   background: 0,
   dismissed: {},
@@ -1507,8 +1503,8 @@ export const useStore = create<AppState>((set, get) => ({
       // `asks`: the turn put a question to you (`ask_user`), which is a "?"
       // like a card's even though nothing is blocked. `quiet` is set for the
       // idle that follows an interrupt — you ended the turn, so being told it
-      // finished is noise — and for a chat whose turn answered another chat, or
-      // that is waiting on chats it handed work to.
+      // finished is noise — and for a turn that ended with background work
+      // still running for it.
       if (e.asks) s.notifyAgentAttention(e.sessionId, 'question')
       else if (!e.quiet) s.notifyAgentAttention(e.sessionId, 'finished')
     }
@@ -1643,9 +1639,6 @@ export const useStore = create<AppState>((set, get) => ({
           commands: e.commands ?? c.commands
         }))
         break
-      case 'awaiting':
-        patch((c) => ({ ...c, awaiting: e.chats }))
-        break
     }
   },
 
@@ -1685,7 +1678,6 @@ export const useStore = create<AppState>((set, get) => ({
             commands: st.commands,
             model: st.model,
             effort: st.effort,
-            awaiting: st.awaiting ?? [],
             open: true,
             opening: false,
             reason: undefined,

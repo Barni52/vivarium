@@ -467,8 +467,8 @@ export interface AgentActivityEvent {
   /**
    * The idle ends a turn in which the agent put a question to you with the
    * vivarium `ask_user` tool, so it flags "?" rather than "!" — and flags even
-   * when it would otherwise be quiet because other chats are still working for
-   * it: a question beats waiting. Chat only; a pty agent never sets it.
+   * when it would otherwise be quiet because background work is still running
+   * for it: a question beats waiting. Chat only; a pty agent never sets it.
    */
   asks?: true
 }
@@ -815,21 +815,14 @@ export interface ChatQuestionAnswer {
   notes?: string
 }
 
-/** How a turn another chat started ended, as its reply reports it. */
-export type ChatReplyStatus = 'done' | 'failed' | 'stopped'
-
 /**
- * Who wrote a relayed message: `in` is another chat's message to this one,
- * `reply` the answer to a message this chat sent. `name` is the other chat's
- * name as the wrapper spelled it, which the renderer only falls back on when
- * config no longer has the chat.
+ * Who wrote a relayed message: another chat, by id. `name` is that chat's name
+ * as the wrapper spelled it, which the renderer only falls back on when config
+ * no longer has the chat.
  */
 export interface ChatRelay {
-  dir: 'in' | 'reply'
   chat: string
   name: string
-  /** only on a reply */
-  status?: ChatReplyStatus
 }
 
 interface ChatEntryBase {
@@ -857,10 +850,10 @@ export type ChatEntry =
       queued?: 'waiting' | 'unsent'
       /**
        * Set on a `you`-role row that another chat wrote, not you: a message it
-       * sent this one, or the reply to one this chat sent. Such a row keeps the
+       * sent this one. Such a row keeps the
        * `you` role because it opens a turn exactly as a typed message does, and
        * every piece of turn bookkeeping keys on that; this field is what stops
-       * it being *drawn* as yours (a brief or a reply card, never the wash).
+       * it being *drawn* as yours (a card from that chat, never the wash).
        * Main derives it from the wrapper in the line itself (main/relay.ts), so
        * it survives a reopen with nothing persisted beside the transcript.
        */
@@ -909,8 +902,7 @@ export type ChatEntry =
   /**
    * A message this chat sent another one: `send_to_chat`, or the first message
    * `create_chat` hands the chat it makes. Drawn as a row of a `→ chats`
-   * ledger, never in the wash a message you typed wears; its reply is paired
-   * with it in the renderer, by chat id and order.
+   * ledger, never in the wash a message you typed wears.
    */
   | (ChatEntryBase & {
       kind: 'sent'
@@ -1093,15 +1085,6 @@ export type ChatEntry =
        * ordinary work it is.
        */
       phase?: 'compacting'
-      /**
-       * Where this turn's answer went, when another chat was waiting on it: the
-       * waiting chat's id, and why it never got there if it did not. Set by
-       * main as it hands the reply over, which is after the freeze and before
-       * the settle, and the settle keeps the clock row, so it lasts as long as
-       * the process. Replies are not persisted, so a reopen has no record and
-       * the renderer falls back to the brief that opened the turn.
-       */
-      delivered?: { chat: string; error?: string }
     })
 
 /**
@@ -1250,8 +1233,6 @@ export interface ChatState {
   historyError?: string
   /** Running in another instance: this is its transcript, with no process here. */
   elsewhere?: boolean
-  /** the chats still working on something this one sent them (see the `awaiting` event) */
-  awaiting?: string[]
 }
 
 export interface ChatOpenResult {
@@ -1309,13 +1290,6 @@ export type ChatEvent =
   | { kind: 'exit'; sessionId: string; exitCode: number }
   /** model / mode / command list, from each turn's re-emitted `init` */
   | { kind: 'meta'; sessionId: string; model?: string; commands?: string[] }
-  /**
-   * The chats with a turn owed to this one — a message it sent, directly or
-   * further down a relay chain, that has not been answered yet — by id. The
-   * whole list each time, sent whenever it changes, on this channel so it lands
-   * in order with the turn that sent the message.
-   */
-  | { kind: 'awaiting'; sessionId: string; chats: string[] }
 
 /**
  * What the renderer hands `chat:send` alongside the prose. Routed by

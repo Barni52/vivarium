@@ -1000,10 +1000,10 @@ export class ChatMapper {
       return
     }
 
-    // Another chat talking: a message it sent this one, or the reply to one this
-    // one sent it. Still a `you`-role row, because it opens a turn exactly as a
-    // typed message does, but carrying `relay`, which is what the renderer draws
-    // it by (a brief or a reply card, never your wash). The wrapper is taken off
+    // Another chat talking: a message it sent this one. Still a `you`-role row,
+    // because it opens a turn exactly as a typed message does, but carrying
+    // `relay`, which is what the renderer draws it by (a card from that chat,
+    // never your wash). The wrapper is taken off
     // (see main/relay.ts).
     const relayed = readRelayed(text)
     if (relayed) {

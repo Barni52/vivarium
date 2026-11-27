@@ -34,7 +34,6 @@ export function SessionRow({ project, session }: { project: Project; session: Se
   // Numbers, not the lists: a selector returning the array would be a new
   // value whenever the chat's state is replaced, which is every streamed token.
   const questions = useStore((s) => s.chats[session.id]?.questions.length ?? 0)
-  const awaiting = useStore((s) => s.chats[session.id]?.awaiting.length ?? 0)
   // Only while the process is up: the rows of a chat that died keep whatever
   // they last said, and a background agent does not outlive its CLI.
   const background = useStore((s) =>
@@ -427,14 +426,13 @@ export function SessionRow({ project, session }: { project: Project; session: Se
         <ThinkingDots color={accent} title="Agent working" style={{ marginRight: 2 }} />
       )}
 
-      {/* Done for now, but not done: other chats are still working on what it
-          handed them, or its own background agents and commands are, and their
-          ends will start it again. Nothing for you. */}
-      {!hover && !editing && isAgent && !badge && !working && awaiting + background > 0 && (
-        <AwaitingMark chats={awaiting} background={background} />
+      {/* Done for now, but not done: its own background agents and commands
+          are still running, and their ends will start it again. Nothing for you. */}
+      {!hover && !editing && isAgent && !badge && !working && background > 0 && (
+        <AwaitingMark background={background} />
       )}
 
-      {!hover && !editing && isAgent && !badge && !working && awaiting + background === 0 && (
+      {!hover && !editing && isAgent && !badge && !working && background === 0 && (
         <span
           title={dotTitle}
           style={{

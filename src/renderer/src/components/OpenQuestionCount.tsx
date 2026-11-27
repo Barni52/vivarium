@@ -47,21 +47,15 @@ export function OpenQuestionCount({
 }
 
 /**
- * The violet "→N" on an agent whose turn ended with work still going on its
- * behalf: other chats it handed work to, and its own background agents and
- * commands. Both start it again when they finish, so neither is anything for
- * you yet; the count is their sum and the title says which is which.
+ * The violet "→N" on an agent whose turn ended with its own background agents
+ * and commands still running. Each starts it again when it finishes, so none
+ * of it is anything for you yet.
  */
-export function AwaitingMark({ chats, background }: { chats: number; background: number }): React.ReactElement {
-  const parts = [
-    chats > 0 ? `${chats} ${chats === 1 ? 'chat' : 'chats'} it handed work to` : null,
-    background > 0
-      ? `${background} background ${background === 1 ? 'agent or command' : 'agents or commands'}`
-      : null
-  ].filter(Boolean)
+export function AwaitingMark({ background }: { background: number }): React.ReactElement {
+  const what = background === 1 ? 'agent or command' : 'agents or commands'
   return (
     <span
-      title={`Waiting on ${parts.join(' and ')}. Nothing for you yet`}
+      title={`Waiting on ${background} background ${what}. Nothing for you yet`}
       style={{
         flex: 'none',
         marginRight: 1,
@@ -72,7 +66,7 @@ export function AwaitingMark({ chats, background }: { chats: number; background:
         lineHeight: 1
       }}
     >
-      →{chats + background}
+      →{background}
     </span>
   )
 }

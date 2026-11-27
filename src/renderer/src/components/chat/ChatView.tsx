@@ -7,7 +7,6 @@ import type {
   ChatEffort,
   ChatModelOption,
   ChatQuestion,
-  ChatReplyStatus,
   ChatShellOutput,
   ChatTodo,
   MountNode,
@@ -44,7 +43,6 @@ import {
   ShellStatus,
   ModelTag,
   agentProgress,
-  findLatestStep,
   type LogHandlers
 } from './ChatLog'
 import { FindContext, matcherFor, searchTextOf, type FindQuery } from './find'
@@ -887,48 +885,20 @@ export const ChatView = React.memo(function ChatView({
   }, [rows])
 
   /**
-   * Each message this chat sent another one, paired with the reply to it, both
-   * ways round by row id: a `sent` row maps to its reply (and how it ended), a
-   * reply to the `sent` row it answers.
-   *
-   * Paired by chat and order, which is exact: a chat runs what it is sent one
-   * turn at a time in the order it arrived, so its replies come back in that
-   * order too, and a refused send never gets one. Walked in turn order rather
-   * than list order, because a settle re-appends its turn's rows at the end of
-   * the list. Nothing is persisted for this; a reopen pairs the same rows again.
+   * The newest message this chat sent each other chat, by row id: the one `sent`
+   * row per target that shows what that chat is doing now. Walked in turn order
+   * rather than list order, because a settle re-appends its turn's rows at the
+   * end of the list. A refused send is skipped, so the row before it keeps the
+   * reading.
    */
-  const relayPairs = React.useMemo(() => {
-    const pairs = new Map<string, { id: string; status?: ChatReplyStatus }>()
-    const ends = entries
-      .map((e, i) => ({ e, i }))
-      .filter(({ e }) => e.kind === 'sent' || (e.kind === 'text' && e.relay?.dir === 'reply'))
-      .sort((a, b) => a.e.turn - b.e.turn || a.i - b.i)
-    const owed = new Map<string, string[]>()
-    for (const { e } of ends) {
-      if (e.kind === 'sent') {
-        if (!e.chat || e.status === 'error' || e.status === 'cancelled') continue
-        owed.set(e.chat, [...(owed.get(e.chat) ?? []), e.id])
-      } else if (e.kind === 'text' && e.relay) {
-        const sent = owed.get(e.relay.chat)?.shift()
-        if (!sent) continue
-        pairs.set(sent, { id: e.id, status: e.relay.status })
-        pairs.set(e.id, { id: sent })
-      }
-    }
-    return pairs
-  }, [entries])
-
-  /**
-   * The chat each turn opened by another chat's brief answers, by turn: what a
-   * finished turn's "answer sent to" line falls back on when its clock row has
-   * no `delivered` from main, which is every turn after a reopen.
-   */
-  const briefTurns = React.useMemo(() => {
-    const byTurn = new Map<number, string>()
+  const latestSends = React.useMemo(() => {
+    const byChat = new Map<string, { id: string; turn: number }>()
     for (const e of entries) {
-      if (e.kind === 'text' && e.relay?.dir === 'in') byTurn.set(e.turn, e.relay.chat)
+      if (e.kind !== 'sent' || !e.chat || e.status === 'error' || e.status === 'cancelled') continue
+      const seen = byChat.get(e.chat)
+      if (!seen || e.turn >= seen.turn) byChat.set(e.chat, { id: e.id, turn: e.turn })
     }
-    return byTurn
+    return new Set([...byChat.values()].map((x) => x.id))
   }, [entries])
 
   /**
@@ -942,7 +912,7 @@ export const ChatView = React.memo(function ChatView({
     for (const e of entries) {
       if (e.kind === 'text' && e.role === 'you' && !e.queued && (!top || e.turn >= top.turn)) top = e
     }
-    return top?.kind === 'text' && top.relay?.dir === 'in' ? top.relay.chat : null
+    return top?.kind === 'text' && top.relay ? top.relay.chat : null
   }, [entries])
   const workingFor = ownActivity === 'working' || ownActivity === 'waiting' ? briefSender : null
 
@@ -1094,7 +1064,6 @@ export const ChatView = React.memo(function ChatView({
       outputFile: (seen: string) => outputFileFrom(outputFolder, seen),
       onOpenOutput: openOutputFile,
       onPreviewOutput: previewOutput,
-      onJump: jumpToRow,
       onPeekChat: openPeek,
       peekChat,
       onGoToChat: selectSession,
@@ -1102,7 +1071,6 @@ export const ChatView = React.memo(function ChatView({
     }),
     [
       chat?.model,
-      jumpToRow,
       openPeek,
       peekChat,
       selectSession,
@@ -1758,9 +1726,7 @@ export const ChatView = React.memo(function ChatView({
                   groupIndex={agentGroups.get(e.id)?.index}
                   groupSize={agentGroups.get(e.id)?.size}
                   sub={e.kind === 'task' ? chat?.subagents[e.toolUseId] : undefined}
-                  pair={relayPairs.get(e.id)?.id}
-                  pairStatus={relayPairs.get(e.id)?.status}
-                  answered={e.kind === 'turn' ? briefTurns.get(e.turn) : undefined}
+                  latest={latestSends.has(e.id)}
                 />
               </div>
             ))}
@@ -1910,9 +1876,6 @@ export const ChatView = React.memo(function ChatView({
               onFold={() => toggleBandFolded('shells')}
               onHide={(id) => hideBandRow(session.id, id)}
             />
-          )}
-          {chat && chat.awaiting.length > 0 && (
-            <WaitingStrip chats={chat.awaiting} open={peekChat} onPeek={openPeek} onGo={selectSession} />
           )}
           {/* A question is the one blocking card that is *not* a bar and not
               here at all — it is a row at the end of the log (see QuestionCard).
@@ -2926,86 +2889,6 @@ function OpenQuestionsBand({
   )
 }
 
-/**
- * The chats still working on something this one sent them, from main's
- * `awaiting` list: why an orchestrator that has gone quiet is not finished. One
- * line each, with what that chat is doing right now. A click shows it beside
- * the log, the way a line of the agents band opens its agent, and Ctrl+click
- * goes to it. Not foldable: it is at most a few lines and it is the answer to
- * "is anything still happening".
- */
-function WaitingStrip({
-  chats,
-  open,
-  onPeek,
-  onGo
-}: {
-  chats: string[]
-  /** the chat showing beside the log */
-  open: string | null
-  onPeek: (chatId: string) => void
-  onGo: (chatId: string) => void
-}): React.ReactElement {
-  return (
-    <BandFrame
-      hue={CHAT.agent}
-      label="chats"
-      summary={`${chats.length} working for this one`}
-    >
-      {chats.map((id) => (
-        <WaitingLine key={id} chat={id} on={open === id} onPeek={onPeek} onGo={onGo} />
-      ))}
-    </BandFrame>
-  )
-}
-
-/**
- * One chat in the waiting band. Its own component so each line holds its own
- * selectors, every one returning a primitive: the line re-renders when *that*
- * chat's state or latest step changes, not on every frame of every chat.
- */
-function WaitingLine({
-  chat,
-  on,
-  onPeek,
-  onGo
-}: {
-  chat: string
-  on: boolean
-  onPeek: (chatId: string) => void
-  onGo: (chatId: string) => void
-}): React.ReactElement {
-  const name = useChatName(chat) ?? 'a closed chat'
-  const state = useStore((s) => s.activity[chat])
-  const since = useStore((s) => s.agentSince[chat])
-  const step = useStore((s) =>
-    s.activity[chat] === 'working' ? findLatestStep(s.chats[chat]?.entries) : null
-  )
-  return (
-    <div
-      onClick={(ev) => (ev.ctrlKey || ev.metaKey ? onGo(chat) : onPeek(chat))}
-      data-click=""
-      title={on ? 'Showing beside the log — click to close it' : `Show ${name} beside the log (Ctrl+click goes to it)`}
-      style={{ ...bandLine, background: on ? CHAT.hover : undefined }}
-    >
-      <span aria-hidden style={{ color: CHAT.agent, flex: 'none' }}>
-        →
-      </span>
-      <span style={{ ...bandText, flex: '0 1 auto', color: CHAT.text }}>{name}</span>
-      <span style={{ flex: 'none', color: state === 'waiting' ? CHAT.hold : CHAT.dim3 }}>
-        {state === 'working' ? (
-          <>working{since ? <> · <Elapsed since={since} /></> : null}</>
-        ) : state === 'waiting' ? (
-          'asking you'
-        ) : (
-          'queued'
-        )}
-      </span>
-      <span style={{ ...bandText, color: CHAT.dim3 }}>{step ? `↳ ${step}` : ''}</span>
-    </div>
-  )
-}
-
 /** A chat's name as config has it now, or null once config no longer has it. */
 function useChatName(id: string | null): string | null {
   return useStore((s) => {
@@ -3019,9 +2902,9 @@ function useChatName(id: string | null): string | null {
 }
 
 /**
- * The header's `working for <chat>`: this chat's running turn answers a brief
- * another chat sent, and that turn ends quiet, so without this nothing on
- * screen says whose work it is doing. The name goes to that chat.
+ * The header's `working for <chat>`: this chat's running turn was opened by a
+ * message another chat sent, which nothing else on screen says while the turn
+ * runs. The name goes to that chat.
  */
 function WorkingFor({ chat, onGo }: { chat: string; onGo: (chatId: string) => void }): React.ReactElement {
   const name = useChatName(chat) ?? 'a closed chat'
@@ -3513,7 +3396,7 @@ function ChatPeek({
     if (!entries) return []
     let from = -1
     for (const e of entries) {
-      if (e.kind === 'text' && e.relay?.dir === 'in' && e.relay.chat === self) from = Math.max(from, e.turn)
+      if (e.kind === 'text' && e.relay?.chat === self) from = Math.max(from, e.turn)
     }
     const picked = from >= 0 ? entries.filter((e) => e.turn >= from) : entries
     // A running clock goes last, as it does in the log (see `rows`).
@@ -3532,7 +3415,6 @@ function ChatPeek({
       images: images ?? {},
       onImage: (id: string) => void loadImage(chat, id),
       onRetry: () => {},
-      onJump: () => {},
       onPeekChat: handlers.onGoToChat,
       peekChat: null,
       chatModel: model

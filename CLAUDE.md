@@ -61,9 +61,9 @@ electron-vite, three build targets, aliases `@shared` / `@renderer`.
   `restore` at every spawn.
 - `mcpLogin.ts` — the browser half of an MCP server's OAuth login: a hidden window that fills
   the login form and catches the redirect to the CLI's callback.
-- `relay.ts` — the two wrappers one chat's words travel in (`<chat-message>` into the target,
-  `<chat-notification>` back to the sender) and the reader the mapper unwraps them with. No
-  electron import, so the mapper's offline harness still bundles.
+- `relay.ts` — the `<chat-message>` wrapper one chat's words travel in, and the reader the mapper
+  unwraps it with (old `<chat-notification>` lines included). No electron import, so the mapper's
+  offline harness still bundles.
 
 `src/preload/index.ts` — the typed `window.vivarium`. The renderer never touches `ipcRenderer`.
 
@@ -583,26 +583,24 @@ the reasoning.
   chat without the backend can ask one that has it). Three refusals only: messaging or deleting
   your own chat, a stopped container, which an agent never starts, and a chat running in another
   Vivarium window, which an agent never moves.
-- **Replies are pushed, never polled.** `send_to_chat` returns at once; the target's turn is
-  tagged with a `TurnOrigin` (`Live.origins`) and its `result` writes the answer into the sender
-  as a `<chat-notification>` message, queued like anything else. A blocking wait would hold the
-  sender's turn silent across the whole other turn and trip its own `SILENCE_BUSY_MS`. Only
-  agent-started turns notify — a chat you type into never reports to anyone. **And an
-  agent-started turn never flags you**: its idle is sent `quiet` (no "finished" mark, badge count
-  or taskbar flash), because the answer goes to the sender, whose own turn is what tells you. A
-  question card in it still flags, since only you can answer it.
-- **"Waiting on agents" and "asks you" are facts, never read off the prose.** A chat with an
-  origin naming it anywhere (directly or up a relay chain) is *owed*; `refreshAwaiting` sends that
-  list as the `awaiting` chat event whenever an origin comes or goes, and an idle while owed is
-  `quiet` (the row shows a violet `→N`, the chat a `chats` band with each one's live step). `ask_user` is a non-blocking
-  tool that only marks the turn (`Live.asking`); the next idle carries `asks` and flags "?" even
-  when owed, because a question beats waiting. A question in plain prose gets no flag of its own.
-  **A turn that ends with a background agent or command still running is quiet too**
+- **Chats are peers: nothing travels back on its own, and nobody waits on anybody**, by the
+  user's decision. `send_to_chat` returns at once and is the whole exchange; a chat answers, if
+  at all, with its own `send_to_chat`, so fire and forget is an ordinary send. The wrapper ends
+  with a line telling the receiver how to reply, because a chat's MCP tool descriptions may be
+  deferred and unread. There is no owed reply, no waiting state, no `→N` for other chats and no
+  failure notice when a chat closes or is stopped. **Do not bring back the pushed reply**: it
+  passed back "I'll continue when the build finishes" as the answer and turned every send into
+  a request the sender sat waiting on. A turn another chat's message opened flags you like any
+  other, since nobody else will look at it.
+- **"Asks you" is a fact, never read off the prose.** `ask_user` is a non-blocking tool that only
+  marks the turn (`Live.asking`); the next idle carries `asks` and flags "?" even when it would
+  otherwise be quiet, because a question beats waiting. A question in plain prose gets no flag of
+  its own. **A turn that ends with a background agent or command still running is quiet**
   (`hasBackgroundWork`): the CLI answers each one's end with a turn of its own, and that turn's
   end decides again. The store counts them (`background`, derived like `questions`) and the
-  sidebar's `→N` is chats owed plus that count, only while the process is up. A `Monitor` that
-  never ends keeps its chat quiet for as long as it runs. Terminal agents are not covered: their
-  `Stop` hook fires regardless.
+  sidebar's violet `→N` is that count, only while the process is up. A `Monitor` that never ends
+  keeps its chat quiet for as long as it runs. Terminal agents are not covered: their `Stop` hook
+  fires regardless.
 - **An open question is answered by typing, not by looking.** The store derives `questions` per
   chat (`findOpenQuestions`): `ask_user` rows with no message *you* typed after them, plus a pending
   AskUserQuestion card. Nothing is persisted; the transcript holds the answer. Recomputed only on
@@ -612,25 +610,17 @@ the reasoning.
 - **The mapper draws three orchestration calls as what they are**: `ask_user` as a `question`
   row, `send_to_chat` / `create_chat` as `sent` rows, drawn as rows of a `→ chat` ledger (the
   subagent box; one message's sends share it) with the target's name looked up from config by id,
-  its live step while it works, and how its reply ended. `create_chat`'s chat id is read back out
-  of its answer, so that sentence is a contract.
-- **A reply turn inherits the relay.** B, working for A, asks C; C's answer opens a turn in B
-  owed to A, so a chain answers all the way back. Every path that gives up on turns (`dropQueue`,
-  `close`) fails their origins out loud rather than leaving a sender waiting; replies are never
-  persisted, so one landing across a restart is lost and `read_chat` is the recovery.
+  and, on the newest send to each chat only (`latestSends`), that chat's live step while it works.
+  `create_chat`'s chat id is read back out of its answer, so that sentence is a contract.
 - **Relayed words are the fifth thing that is not something you typed, and the wash means you
-  typed it.** Both wrappers stay in the transcript (the receiving model must know an agent wrote
-  it), and the mapper unwraps them into a `you`-role row carrying `relay` (`in` or `reply`, the
-  other chat's id). The role stays `you` because the row opens a turn and all turn bookkeeping keys
-  on it; `relay` is what makes `LogRow` draw a bordered card (`← from <name>`, `↩ <name>
-  replied`) instead of the wash. The violet wash these used to wear read as odd messages from you
-  and is gone, token included; do not bring it back. A reply is paired with the `sent` row it
-  answers in the renderer (`relayPairs`: by chat id and turn order), never in the mapper, which
-  sees one turn at a time. A turn another chat was waiting on ends with an `answer sent to <name>`
-  line: main records it on the clock row (`delivered`, kept through the settle) and a reopen
-  derives it from the brief that opened the turn.
-- **Another chat can be read beside this one.** A `sent` row, a `chats` band line or a chat name
-  in a card opens it in the agent panel's slot (a `chat:` entry on the panel path), drawn from the
+  typed it.** The wrapper stays in the transcript (the receiving model must know an agent wrote
+  it), and the mapper unwraps it into a `you`-role row carrying `relay` (the other chat's id). The
+  role stays `you` because the row opens a turn and all turn bookkeeping keys on it; `relay` is
+  what makes `LogRow` draw a bordered `← from <name>` card instead of the wash. The violet wash
+  these used to wear read as odd messages from you and is gone, token included; do not bring it
+  back.
+- **Another chat can be read beside this one.** A `sent` row or a chat name in a card opens it in
+  the agent panel's slot (a `chat:` entry on the panel path), drawn from the
   store's copy of that chat with `LogRow`, from the newest brief this chat sent it. Ctrl+click
   switches chats instead.
 - **Rows that land while a chat's open is in flight are held and merged** (`heldWhileOpening` in

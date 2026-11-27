@@ -38,11 +38,13 @@ import type { McpAttachments } from './mcpServers'
 // your own chat), and a stopped container is never started on an agent's
 // say-so — starting one stays the user's act.
 //
-// **Replies are pushed, never polled.** `send_to_chat` returns at once; when
-// the turn it started ends, ChatService writes the answer into the sender as a
-// message of its own (see TurnOrigin in main/chat.ts and main/relay.ts). A
-// blocking wait would hold the sender's turn open across the other chat's
-// whole turn, and that silence trips the sender's own ten-minute timeout.
+// **Chats are peers, and nothing travels back on its own.** `send_to_chat`
+// returns at once and is the whole exchange: a chat that wants to answer calls
+// it in turn, and one that has nothing to say says nothing, so fire and forget
+// is an ordinary send. Nobody is recorded as waiting on anybody. This replaced
+// a turn's final answer being written into the sender by itself, which passed
+// back "I'll continue when the build finishes" as the answer, and made every
+// send a request the sender sat waiting on.
 //
 // Plain `node:http` and a hand-rolled JSON-RPC answer rather than the MCP SDK.
 // The Streamable HTTP transport allows a server to answer every POST with one
@@ -164,8 +166,9 @@ const TOOLS = [
     name: 'create_chat',
     description:
       "Create a chat in a project and send it its first message. The chat is a full Claude Code agent " +
-      "working in that project's files. Returns its id. Its answer arrives later in this conversation " +
-      'as a <chat-notification> message, so do not poll for it. Fails when the project container is stopped.',
+      "working in that project's files. Returns its id. Nothing it writes comes back on its own: if you " +
+      'need an answer, ask for one in the prompt, and it arrives as a <chat-message> when the chat sends it. ' +
+      'Fails when the project container is stopped.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -187,10 +190,10 @@ const TOOLS = [
     name: 'send_to_chat',
     description:
       'Send a message to another chat. Returns at once; a busy chat runs it after its current turn. ' +
-      'When the turn your message started ends, its final answer arrives in this conversation as a ' +
-      '<chat-notification> message with status done, failed or stopped, so do not poll for it. ' +
-      'A message you receive wrapped in <chat-message> came from another chat, and your final answer to ' +
-      'it is delivered back to that chat automatically: answer it directly instead of sending one back.',
+      'Nothing the other chat writes comes back on its own: it answers, if at all, by calling send_to_chat ' +
+      'itself, and that answer arrives here as a <chat-message>. Ask for an answer in the message when you ' +
+      'need one. A message you receive wrapped in <chat-message> came from another chat; your answer to it ' +
+      'stays in your own chat unless you send it back with this tool, to its from-chat id.',
     inputSchema: {
       type: 'object',
       properties: { chat: CHAT_ID, message: { type: 'string' } },
@@ -204,7 +207,7 @@ const TOOLS = [
       'say the options and your recommendation in it. Returns at once: end your turn after calling it, ' +
       'and their answer arrives as their next message. The question stays listed as open for them ' +
       'until they answer. Only for a chat the person works in; a chat another chat created asks that ' +
-      'chat instead, in its answer.',
+      'chat instead, with send_to_chat.',
     inputSchema: {
       type: 'object',
       properties: { question: { type: 'string', description: 'The question, in markdown.' } },
@@ -227,8 +230,7 @@ const TOOLS = [
   {
     name: 'stop_chat',
     description:
-      'Stop the turn a chat is running. Whoever sent the message it was answering is notified with status ' +
-      'stopped. Messages queued behind the turn still run.',
+      'Stop the turn a chat is running. Nobody is notified. Messages queued behind the turn still run.',
     inputSchema: { type: 'object', properties: { chat: CHAT_ID }, required: ['chat'] }
   },
   {
@@ -609,8 +611,7 @@ export class OrchestrationServer {
     }
     return {
       text:
-        `Created chat "${session.name}" (${session.id}) in project ${project.name} and sent it the prompt. ` +
-        'Its answer will arrive as a <chat-notification> message.'
+        `Created chat "${session.name}" (${session.id}) in project ${project.name} and sent it the prompt.`
     }
   }
 
@@ -764,8 +765,7 @@ export class OrchestrationServer {
     const { chat } = this.deps
     const from = this.findSessionName(caller)
     const busy = chat.findActivity(session.id) !== 'idle'
-    const origin = { sender: caller, relay: chat.findTurnOrigin(caller) }
-    if (!chat.sendFromAgent(session.id, text, { id: caller, name: from }, origin)) {
+    if (!chat.sendFromAgent(session.id, text, { id: caller, name: from })) {
       return failure(`"${session.name}" closed before the message could be sent.`)
     }
     return {

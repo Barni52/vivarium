@@ -26,13 +26,7 @@ import { DEFAULT_EFFORT, isEffort, modelName, sameModel } from '@shared/models'
 import { isHostProject } from '@shared/projects'
 import type { DockerService } from './docker'
 import type { SessionLeases } from './instance'
-import {
-  describeRelay,
-  wrapMessage,
-  wrapReply,
-  type ChatReply,
-  type ReplyStatus
-} from './relay'
+import { describeRelay, wrapMessage } from './relay'
 import {
   askHostClaude,
   hostConversationExists,
@@ -640,30 +634,11 @@ interface QueuedSend {
   attachments: ChatAttachment[]
 }
 
-/**
- * Who is waiting on a turn another chat started, and who *that* chat was
- * working for when it asked.
- *
- * The second half is what makes a chain answer all the way back. A asks B; B,
- * inside the turn A started, asks C. C's reply arrives in B as a turn of its
- * own, and without `relay` nobody would be waiting on it — A would have heard
- * B's "I have asked C" and never the answer that followed. So the reply turn
- * B runs inherits the origin of the turn that asked, and its own reply goes on
- * to A.
- */
-export interface TurnOrigin {
-  sender: string
-  relay: TurnOrigin | null
-}
-
 /** Who wrote a message into a chat, when it was another chat rather than you. */
 export interface AgentSender {
   id: string
   name: string
 }
-
-/** A reply is clipped to this inline; the rest is one `read_chat` away. */
-const REPLY_MAX_CHARS = 8_000
 
 /**
  * How much of a background command's output the panel shows: the end, because
@@ -819,13 +794,6 @@ interface Live {
    */
   queue: QueuedSend[]
   /**
-   * The turns (in flight or queued) another chat started, by turn number, and
-   * who is owed a reply when each one ends. Settled at `result`, and failed —
-   * never silently dropped — wherever the turns themselves are given up on
-   * (see `dropQueue`, `close`).
-   */
-  origins: Map<number, TurnOrigin>
-  /**
    * This turn has emitted at least one frame, so the CLI is provably alive and
    * a later silence means "busy" rather than "broken" (see SILENCE_BUSY_MS).
    */
@@ -837,16 +805,10 @@ interface Live {
   /**
    * The agent put a question to you (`ask_user`) since the last idle, so the
    * next one flags "?" — the next one rather than this turn's own, because a
-   * reply queued behind the asking turn keeps the chat busy, and the question is
+   * message queued behind the asking turn keeps the chat busy, and the question is
    * still open when that one ends. Cleared by every idle (see setActivity).
    */
   asking: boolean
-  /**
-   * The chats with a turn owed to this one, as last sent to the renderer (see
-   * refreshAwaiting). An idle with any is quiet: the agent handed work out, and
-   * the turn the answer opens is what tells you.
-   */
-  awaiting: string[]
   /** an `init` has already been caught reporting a mode other than bypass */
   modeWarned: boolean
   /**
@@ -1115,8 +1077,6 @@ export class ChatService {
    * before anything was in `live` to find: two processes for one conversation.
    */
   private opening = new Map<string, Promise<ChatOpenResult>>()
-  /** the app is quitting; a reply has nowhere sensible to go */
-  private quitting = false
   /** see setOpenedHook */
   private onOpened: ((sessionId: string) => void) | null = null
   /** see setLeases; null until ipc.ts wires it, which is before any open */
@@ -1299,12 +1259,10 @@ export class ChatService {
       turnRunning: false,
       inFlight: [],
       queue: [],
-      origins: new Map(),
       spoke: false,
       slowTurn: false,
       interrupted: false,
       asking: false,
-      awaiting: [],
       modeWarned: false,
       titleWanted: false,
       titling: false,
@@ -1328,10 +1286,6 @@ export class ChatService {
     }
     this.live.set(session.id, l)
     this.onOpened?.(session.id)
-    // A respawned sender is a new `Live` with an empty list, while the chats
-    // working for it kept their origins (they name the session, not the
-    // process), so it learns what it is still waiting on here.
-    this.refreshAwaiting()
     // A process that has just been spawned is running nothing — nothing is even
     // emitted until the first user message — so this is the one moment the
     // reading is known without being told. Said out loud because the store keeps
@@ -1382,10 +1336,6 @@ export class ChatService {
   private teardown(sessionId: string): void {
     const l = this.live.get(sessionId)
     if (!l) return
-    // Before `closing`, which nothing after it may undo: whoever sent this chat
-    // a message is told it will not be answered, rather than waiting on a reply
-    // from a process that is about to stop existing.
-    this.failOrigins(l, 'The chat was closed before it answered.')
     l.closing = true
     if (l.silence) clearTimeout(l.silence)
     if (l.streamTimer) clearTimeout(l.streamTimer)
@@ -1402,11 +1352,9 @@ export class ChatService {
       /* already gone */
     }
     this.live.delete(sessionId)
-    this.refreshAwaiting()
   }
 
   closeAll(): void {
-    this.quitting = true
     for (const id of [...this.live.keys()]) this.close(id)
   }
 
@@ -1424,8 +1372,7 @@ export class ChatService {
       commands: l.commands,
       context: l.context,
       blocking: [...l.pending.values()][0] ?? null,
-      ...(l.elsewhere ? { elsewhere: true } : {}),
-      ...(l.awaiting.length ? { awaiting: l.awaiting } : {})
+      ...(l.elsewhere ? { elsewhere: true } : {})
     }
   }
 
@@ -1783,7 +1730,6 @@ export class ChatService {
     this.setActivity(l, 'idle', true)
     this.emit({ kind: 'exit', sessionId: l.session.id, exitCode: code })
     this.live.delete(l.session.id)
-    this.refreshAwaiting()
   }
 
   // ---- NDJSON framing -----------------------------------------------------
@@ -2452,25 +2398,19 @@ export class ChatService {
     // still going.
     if (l.inFlight.length === 0 && l.queue.length === 0) {
       // Suppressed at the same branch that reads terminal_reason for the stop
-      // row: you ended it, and being told it ended is noise. Equally quiet when
-      // the turn answered another chat (it has an origin, read before
-      // `deliverReply` below takes it): the reply goes to that chat, and the
-      // sender's own turn is what tells you. And quiet when this chat is waiting
-      // on others it handed work to: their answers open a turn here, and that
-      // turn's end decides again. The same for a background agent or command
-      // still running: the CLI answers each one's end with a turn of its own, so
-      // "I'll continue when the agents finish" is not finished, and the turn
-      // that does finish is the one that tells you. A question card in any of
-      // these still flags, and so does an `ask_user` — a question beats
-      // waiting, because only you can answer it. Not after an interrupt: you
-      // are at the chat already.
+      // row: you ended it, and being told it ended is noise. Quiet too while a
+      // background agent or command is still running: the CLI answers each
+      // one's end with a turn of its own, so "I'll continue when the agents
+      // finish" is not finished, and the turn that does finish is the one that
+      // tells you. A question card still flags, and so does an `ask_user` — a
+      // question beats waiting, because only you can answer it. Not after an
+      // interrupt: you are at the chat already.
+      //
+      // **A turn another chat's message started flags like any other.** Chats
+      // are peers and nothing is passed back on its own, so nobody else is
+      // going to look at what it did.
       const asks = l.asking && !aborted && !l.interrupted
-      const quiet =
-        aborted ||
-        l.interrupted ||
-        l.origins.has(turn) ||
-        l.awaiting.length > 0 ||
-        hasBackgroundWork(l.entries)
+      const quiet = aborted || l.interrupted || hasBackgroundWork(l.entries)
       this.setActivity(l, 'idle', quiet && !asks, false, asks)
     }
     l.interrupted = false
@@ -2484,18 +2424,6 @@ export class ChatService {
     // get_context_usage fails the meter derives from result.usage and goes
     // approximate rather than absent.
     void this.refreshContext(l, obj(f.usage))
-
-    // Whoever sent the message this turn answered gets the answer. `result` is
-    // the turn's final message as the CLI itself reports it, so it needs no
-    // waiting on the settle. Before `startNext` below, so a reply into a chat
-    // that is this one's own sender is queued in order with everything else.
-    const origin = l.origins.get(turn)
-    if (origin) {
-      l.origins.delete(turn)
-      const status: ReplyStatus = aborted ? 'stopped' : f.is_error === true ? 'failed' : 'done'
-      this.deliverReply(origin, l, status, str(f.result), turn)
-      this.refreshAwaiting()
-    }
 
     if (!aborted) void this.settleTurn(l, turn, from)
     // An aborted turn keeps its streamed rows — there is nothing better to
@@ -2854,28 +2782,18 @@ export class ChatService {
 
   /**
    * A message from another chat: wrapped so the receiving model knows an agent
-   * wrote it (main/relay.ts), drawn as a brief card from the sender, and — `origin` —
-   * owed back to whoever is waiting when its turn ends. Otherwise exactly a
-   * typed message, queue and all: a message landing on a busy chat waits its
-   * turn rather than being steered into one (see Live.queue).
+   * wrote it (main/relay.ts), and drawn as a card from the sender. Otherwise
+   * exactly a typed message, queue and all: a message landing on a busy chat
+   * waits its turn rather than being steered into one (see Live.queue). What
+   * the turn it opens says stays in this chat; an answer is the receiver's own
+   * `send_to_chat`.
    */
-  sendFromAgent(sessionId: string, text: string, from: AgentSender, origin: TurnOrigin): boolean {
+  sendFromAgent(sessionId: string, text: string, from: AgentSender): boolean {
     const l = this.live.get(sessionId)
     if (!l?.proc) return false
-    const relay: ChatRelay = { dir: 'in', chat: from.id, name: from.name }
-    this.enqueue(l, wrapMessage(from.id, from.name, text), text, [], relay, origin)
+    const relay: ChatRelay = { chat: from.id, name: from.name }
+    this.enqueue(l, wrapMessage(from.id, from.name, text), text, [], relay)
     return true
-  }
-
-  /**
-   * Who the chat's running turn is owed to, if another chat started it — what a
-   * message this chat sends *during* that turn carries along as its `relay`
-   * (see TurnOrigin). Null for a turn you started, or none at all.
-   */
-  findTurnOrigin(sessionId: string): TurnOrigin | null {
-    const l = this.live.get(sessionId)
-    if (!l?.turnRunning) return null
-    return l.origins.get(activeTurn(l)) ?? null
   }
 
   /**
@@ -2905,102 +2823,6 @@ export class ChatService {
   }
 
   /**
-   * Hand a finished turn's reply to whoever is waiting on it: into the sending
-   * chat, as a message of its own that opens a turn there (queued behind one
-   * already running, like anything else). The reply turn inherits the relay, so
-   * a chain answers all the way back (see TurnOrigin).
-   *
-   * Dropped when the sender is not open — nothing is persisted for a reply, and
-   * a chat that comes back can still `read_chat` what it missed — and while the
-   * app is quitting, when writing into a pipe about to be closed would only
-   * leave a half-run turn in the sender's transcript.
-   */
-  private deliverReply(
-    origin: TurnOrigin,
-    l: Live,
-    status: ReplyStatus,
-    text: string,
-    turn?: number
-  ): void {
-    if (this.quitting) return
-    const sender = this.live.get(origin.sender)
-    if (!sender?.proc || sender.closing) {
-      if (turn !== undefined) this.markDelivered(l, turn, origin.sender, 'the chat is closed')
-      return
-    }
-    const whole = text.trim() || '(no text in the reply)'
-    const clipped =
-      whole.length > REPLY_MAX_CHARS
-        ? `${whole.slice(0, REPLY_MAX_CHARS)}\n\n[clipped at ${REPLY_MAX_CHARS} characters; read_chat has the rest]`
-        : whole
-    const reply: ChatReply = { chat: l.session.id, name: l.session.name, status, text: clipped }
-    const relay: ChatRelay = { dir: 'reply', chat: reply.chat, name: reply.name, status }
-    this.enqueue(sender, wrapReply(reply), clipped, [], relay, origin.relay)
-    if (turn !== undefined) this.markDelivered(l, turn, origin.sender)
-  }
-
-  /**
-   * Note on a turn's clock row where its answer went, so the chat that did the
-   * work can say so under it (see the `turn` entry's `delivered`). Nothing when
-   * the turn has no clock, which an aborted one may not: the renderer then
-   * falls back to the brief that opened the turn.
-   */
-  private markDelivered(l: Live, turn: number, chat: string, error?: string): void {
-    const clock = l.entries.find((e) => e.turn === turn && e.kind === 'turn')
-    if (clock?.kind !== 'turn') return
-    clock.delivered = error ? { chat, error } : { chat }
-    this.upsert(l, [clock])
-  }
-
-  /**
-   * Every turn of this chat that someone is waiting on has been given up on —
-   * the process died or went silent, the conversation was cleared or rewound
-   * out from under it, or the chat is being closed. Each waiting chat is told,
-   * once: the entry goes as it is reported.
-   */
-  private failOrigins(l: Live, why: string): void {
-    if (l.origins.size === 0) return
-    for (const [turn, origin] of [...l.origins]) {
-      l.origins.delete(turn)
-      this.deliverReply(origin, l, 'failed', why)
-    }
-    this.refreshAwaiting()
-  }
-
-  /**
-   * Recompute, for every open chat, which chats owe it a turn, and send each
-   * list that changed. Owed is any origin naming it — the message it sent, or
-   * one sent further down a relay chain on its behalf: A asks B, B asks C and
-   * answers A "I have asked C", and A is now waiting on C. That walk is why this
-   * is recomputed from the origins rather than counted up and down at each send.
-   *
-   * Called wherever an origin is added or taken (enqueue, a turn's result,
-   * failOrigins) and wherever a chat enters or leaves `live`. A handful of chats
-   * with a handful of origins each, so the whole sweep costs nothing.
-   */
-  private refreshAwaiting(): void {
-    const owed = new Map<string, string[]>()
-    for (const c of this.live.values()) {
-      if (c.closing) continue
-      for (const origin of c.origins.values()) {
-        for (let o: TurnOrigin | null = origin; o; o = o.relay) {
-          // A chain can loop back (A asks B, B asks A): a chat does not wait on itself.
-          if (o.sender === c.session.id) continue
-          const list = owed.get(o.sender) ?? []
-          if (!list.includes(c.session.id)) list.push(c.session.id)
-          owed.set(o.sender, list)
-        }
-      }
-    }
-    for (const l of this.live.values()) {
-      const next = owed.get(l.session.id) ?? []
-      if (next.join() === l.awaiting.join()) continue
-      l.awaiting = next
-      this.emit({ kind: 'awaiting', sessionId: l.session.id, chats: next })
-    }
-  }
-
-  /**
    * The agent asked you something with `ask_user` (main/orchestration.ts), so
    * the idle that ends this stretch of work flags "?" (see `Live.asking`).
    */
@@ -3020,8 +2842,7 @@ export class ChatService {
     written: string,
     shown: string,
     attachments: ChatAttachment[],
-    relay?: ChatRelay,
-    origin?: TurnOrigin | null
+    relay?: ChatRelay
   ): void {
     // The number is taken now whether or not the turn starts now: it is what
     // this message's row id is built from, and turns run in the order they were
@@ -3067,10 +2888,6 @@ export class ChatService {
       l.titleWanted = true
     }
 
-    if (origin) {
-      l.origins.set(turn, origin)
-      this.refreshAwaiting()
-    }
     if (queued) {
       l.queue.push({ turn, text: written, attachments })
       return
@@ -3265,12 +3082,6 @@ export class ChatService {
    * text with it, where one that says so can still be read and copied back out.
    */
   private dropQueue(l: Live): void {
-    // Every caller has just given up on the in-flight turns as well as the
-    // queued ones, so this is where a chat waiting on any of them is told.
-    this.failOrigins(
-      l,
-      'The chat stopped before it answered (it crashed, timed out, or was cleared).'
-    )
     if (l.queue.length === 0) return
     const rows: ChatEntry[] = []
     for (const q of l.queue) {

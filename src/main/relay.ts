@@ -1,15 +1,21 @@
-// What one chat says to another, spelled once for both directions of the trip:
-// written by ChatService into the target's pipe, read back by the mapper when
-// the transcript line comes round again. Its own module, with no electron in
-// it, so the mapper's offline esbuild harness still bundles.
+// What one chat says to another: written by ChatService into the target's pipe,
+// read back by the mapper when the transcript line comes round again. Its own
+// module, with no electron in it, so the mapper's offline esbuild harness still
+// bundles.
 //
 // **The wrapper is in the transcript, and that is the point.** It is what tells
 // the receiving model that another agent wrote this rather than the user, and
 // what lets the mapper tell the renderer who wrote the row on every later read —
 // including a reopen, where nothing but the file is left to say who sent it.
-// Read unrecognised, either one would be a `you` bubble of markup the user
-// never typed, the same lie the interrupt marker, a command's stdout, a task
-// notification and a compaction summary were each caught telling.
+// Read unrecognised, it would be a `you` bubble of markup the user never typed,
+// the same lie the interrupt marker, a command's stdout, a task notification
+// and a compaction summary were each caught telling.
+//
+// **Nothing travels back on its own.** Chats are peers: a message is answered,
+// if at all, by the receiver's own `send_to_chat`, so the wrapper ends with a
+// line saying how. The tool's description says the same, but a chat may have
+// its MCP tools deferred and never read it; the line is in front of the model
+// every time.
 
 /**
  * The orchestration tools the mapper draws as something other than a tool
@@ -20,17 +26,7 @@ export const ASK_USER_TOOL = 'mcp__vivarium__ask_user'
 export const SEND_TO_CHAT_TOOL = 'mcp__vivarium__send_to_chat'
 export const CREATE_CHAT_TOOL = 'mcp__vivarium__create_chat'
 
-import type { ChatRelay, ChatReplyStatus } from '@shared/types'
-
-/** How a turn another chat started ended, as its reply reports it. */
-export type ReplyStatus = ChatReplyStatus
-
-export interface ChatReply {
-  chat: string
-  name: string
-  status: ReplyStatus
-  text: string
-}
+import type { ChatRelay } from '@shared/types'
 
 /** A relayed line, recognised: what to draw and who wrote it. */
 export interface RelayedText {
@@ -38,59 +34,37 @@ export interface RelayedText {
   relay: ChatRelay
 }
 
-const MESSAGE_RE = /^<chat-message from-chat="([^"]*)" from-name="([^"]*)">\n([\s\S]*)\n<\/chat-message>$/
+// The trailing line is optional so a message written before it existed still
+// reads as one.
+const MESSAGE_RE =
+  /^<chat-message from-chat="([^"]*)" from-name="([^"]*)">\n([\s\S]*)\n<\/chat-message>(?:\n[^\n]*)?$/
 
-const REPLY_RE =
-  /^<chat-notification chat="([^"]*)" name="([^"]*)" status="(done|failed|stopped)">\n([\s\S]*)\n<\/chat-notification>$/
+// Written by the version that passed a turn's final answer back on its own.
+// Never written now, only read, so a transcript that holds one still draws it
+// as the message from that chat it was rather than as markup from you.
+const LEGACY_REPLY_RE =
+  /^<chat-notification chat="([^"]*)" name="([^"]*)" status="(?:done|failed|stopped)">\n([\s\S]*)\n<\/chat-notification>$/
 
 /** A message from chat `fromId` (called `fromName`) to the chat it is written into. */
 export function wrapMessage(fromId: string, fromName: string, text: string): string {
-  return `<chat-message from-chat="${escapeAttr(fromId)}" from-name="${escapeAttr(fromName)}">\n${text}\n</chat-message>`
-}
-
-/** A reply, delivered into the chat that sent the message it answers. */
-export function wrapReply(reply: ChatReply): string {
-  const head = `<chat-notification chat="${escapeAttr(reply.chat)}" name="${escapeAttr(reply.name)}" status="${reply.status}">`
-  return `${head}\n${reply.text}\n</chat-notification>`
-}
-
-/**
- * The row label a reply is drawn under. The status is only spelled out when it
- * is not the ordinary one, so a log of finished replies reads as names.
- */
-export function formatReplyLabel(name: string, status: ReplyStatus): string {
-  return status === 'done' ? `reply · ${name}` : `reply · ${name} · ${status}`
+  const body = `<chat-message from-chat="${escapeAttr(fromId)}" from-name="${escapeAttr(fromName)}">\n${text}\n</chat-message>`
+  const how = `Your answer stays in this chat. To reply, call send_to_chat with chat "${fromId}".`
+  return `${body}\n${how}`
 }
 
 /** The label a relayed row goes by where it is text, as `read_chat` reports a turn. */
 export function describeRelay(relay: ChatRelay): string {
-  return relay.dir === 'in'
-    ? `from ${relay.name}`
-    : formatReplyLabel(relay.name, relay.status ?? 'done')
+  return `from ${relay.name}`
 }
 
-/** Either wrapper, unwrapped; null for anything else. */
+/** A relayed message, unwrapped; null for anything else. */
 export function readRelayed(text: string): RelayedText | null {
-  const message = MESSAGE_RE.exec(text)
-  if (message) {
-    return {
-      md: message[3],
-      relay: { dir: 'in', chat: unescapeAttr(message[1]), name: unescapeAttr(message[2]) }
-    }
+  const match = MESSAGE_RE.exec(text) ?? LEGACY_REPLY_RE.exec(text)
+  if (!match) return null
+  return {
+    md: match[3],
+    relay: { chat: unescapeAttr(match[1]), name: unescapeAttr(match[2]) }
   }
-  const reply = REPLY_RE.exec(text)
-  if (reply) {
-    return {
-      md: reply[4],
-      relay: {
-        dir: 'reply',
-        chat: unescapeAttr(reply[1]),
-        name: unescapeAttr(reply[2]),
-        status: reply[3] as ReplyStatus
-      }
-    }
-  }
-  return null
 }
 
 // A chat name is free text, and an id from config.json is only a uuid by
