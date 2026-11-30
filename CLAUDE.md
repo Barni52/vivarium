@@ -182,8 +182,8 @@ longer holds, because an agent's delete gets no `confirmKill` to do it.
   kinds write the same container-side transcript — so only the in-flight turn is lost.
 - Runtime state (container running, live ptys) is **queried live, never persisted**. `config.json`
   holds projects/mounts/sessions/settings and is written through `ConfigStore.mutate` (atomic
-  temp-file + rename). Eight deliberate exceptions, all user preferences or facts that *cannot* be
-  queried: `Session.model`, `Session.effort`, `Config.chatZoom`, `Session.mcpServers` (attached
+  temp-file + rename). Nine deliberate exceptions, all user preferences or facts that *cannot* be
+  queried: `Session.model`, `Session.effort`, `Config.chatZoom`, `Config.chatBusySend`, `Session.mcpServers` (attached
   over a control channel that ends with the process, logins included),
   `Session.previousClaudeSessionIds` + `Config.pendingTranscriptDeletes` (and its host twin
   `pendingHostTranscriptDeletes`), `Session.rewound`, and
@@ -489,6 +489,16 @@ the reasoning.
   tagged `queued`; the tag comes off when the turn opens, and becomes `not sent` if the process
   dies or the conversation is cleared under it. An **aborted** turn still flushes the queue: the
   usual reason to have a message waiting is that it says what to do instead.
+- **Interject is that steering, asked for** (`ChatService.interject`): Enter or Ctrl+Enter per
+  `Config.chatBusySend`, or "send now" on a queued row. Written with `priority: 'next'`, it claims no
+  turn and no clock, and its row is tagged `interjected: 'sent'`. **Nothing on the stream says when
+  the CLI reads it** (only `--replay-user-messages` would, and that echoes every prompt, while local
+  command output already arrives flagged `isReplay`), so the **turn's settle decides**: the CLI
+  files it as an `attachment` / `queued_command` line, the one attachment the mapper reads, mapped
+  as a `you` row tagged `read`. Matched by count, oldest first. One the turn did not take arrived
+  after the last tool call and runs as a turn of its own, so it is `carried` and adopted by the
+  next turn to open. Never a slash command (it falls back to queue), never a revert target or an
+  outline entry: it opened no turn.
 - **A turn the CLI starts by itself is opened as a turn** (`startsCliTurn` / `openCliTurn`).
   Claude Code answers a background agent's `<task-notification>` with a whole turn of its own and
   its own `result`, and a plain interrupt leaves those notifications queued, so one can start

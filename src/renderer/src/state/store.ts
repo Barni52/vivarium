@@ -5,6 +5,7 @@ import type {
   AppInfo,
   ChatAnswer,
   ChatAttachment,
+  ChatSendMode,
   ChatBlockingCard,
   ChatContextUsage,
   ChatEntry,
@@ -497,6 +498,12 @@ export interface AppState {
    * and a monitor does not change when the app closes.
    */
   chatZoom: number
+  /**
+   * What Enter and the send button do while a chat's turn is running; Ctrl+Enter
+   * does the other. Persisted (`Config.chatBusySend`) and shared by every chat,
+   * like the zoom: it is how you work, not a fact about one conversation.
+   */
+  chatBusySend: ChatSendMode
   /** session ids that currently have a live pty */
   live: Record<string, boolean>
   /**
@@ -668,6 +675,7 @@ export interface AppState {
   /** The chat window's own zoom — one step per call, the terminal's convention. */
   zoomChat: (delta: number) => void
   resetChatZoom: () => void
+  setChatBusySend: (mode: ChatSendMode) => void
   setLive: (sessionId: string, live: boolean) => void
   setElsewhere: (sessionId: string, held: boolean) => void
   /** "Move here": bring a session another instance holds into this window. */
@@ -687,7 +695,14 @@ export interface AppState {
   openChat: (projectId: string, sessionId: string, retry?: boolean) => Promise<void>
   closeChat: (sessionId: string) => void
   /** false when the process is gone — the composer puts the draft back rather than eating it */
-  sendChat: (sessionId: string, text: string, attachments: ChatAttachment[]) => Promise<boolean>
+  sendChat: (
+    sessionId: string,
+    text: string,
+    attachments: ChatAttachment[],
+    mode: ChatSendMode
+  ) => Promise<boolean>
+  /** write a queued message into the running turn instead; false if it is no longer queued */
+  sendQueuedNow: (sessionId: string, entryId: string) => Promise<boolean>
   interruptChat: (sessionId: string) => Promise<void>
   /** wind the conversation back to just before `entryId`, and hand its text back */
   rewindChat: (sessionId: string, entryId: string) => Promise<ChatRewindResult>
@@ -895,6 +910,7 @@ export const useStore = create<AppState>((set, get) => ({
   theme: currentTheme(),
   terminalFontSize: 13,
   chatZoom: 1,
+  chatBusySend: 'queue',
   live: {},
   elsewhere: {},
   activity: {},
@@ -945,7 +961,14 @@ export const useStore = create<AppState>((set, get) => ({
     for (const p of config.projects) expanded[p.id] = true
     // Re-clamped on the way in: config.json is a text file, and the value is
     // multiplied into every metric in the chat window.
-    set({ config, docker, appInfo, expanded, chatZoom: clampZoom(config.chatZoom ?? 1) })
+    set({
+      config,
+      docker,
+      appInfo,
+      expanded,
+      chatZoom: clampZoom(config.chatZoom ?? 1),
+      chatBusySend: config.chatBusySend === 'interject' ? 'interject' : 'queue'
+    })
     await Promise.all([
       get().refreshStates(),
       get().refreshBranches(),
@@ -1364,6 +1387,10 @@ export const useStore = create<AppState>((set, get) => ({
     persistZoom(chatZoom)
     set({ chatZoom })
   },
+  setChatBusySend: (mode) => {
+    void window.vivarium.setChatBusySend(mode)
+    set({ chatBusySend: mode })
+  },
   resetChatZoom: () => {
     persistZoom(1)
     set({ chatZoom: 1 })
@@ -1704,8 +1731,12 @@ export const useStore = create<AppState>((set, get) => ({
     })
   },
 
-  sendChat: async (sessionId, text, attachments) => {
-    return window.vivarium.chatSend(sessionId, text, attachments)
+  sendChat: async (sessionId, text, attachments, mode) => {
+    return window.vivarium.chatSend(sessionId, text, attachments, mode)
+  },
+
+  sendQueuedNow: async (sessionId, entryId) => {
+    return window.vivarium.chatSendQueuedNow(sessionId, entryId)
   },
 
   interruptChat: async (sessionId) => {

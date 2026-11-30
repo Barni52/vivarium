@@ -7,6 +7,7 @@ import type {
   ChatEffort,
   ChatModelOption,
   ChatQuestion,
+  ChatSendMode,
   ChatShellOutput,
   ChatTodo,
   MountNode,
@@ -243,6 +244,9 @@ export const ChatView = React.memo(function ChatView({
   const openChat = useStore((s) => s.openChat)
   const closeChat = useStore((s) => s.closeChat)
   const sendChat = useStore((s) => s.sendChat)
+  const sendQueuedNow = useStore((s) => s.sendQueuedNow)
+  const busySend = useStore((s) => s.chatBusySend)
+  const setBusySend = useStore((s) => s.setChatBusySend)
   const interruptChat = useStore((s) => s.interruptChat)
   const rewindChat = useStore((s) => s.rewindChat)
   const answerChat = useStore((s) => s.answerChat)
@@ -580,6 +584,7 @@ export const ChatView = React.memo(function ChatView({
   const todos = chat?.todos ?? []
   const working = isWorking(entries)
   const canSend = draft.trim().length > 0 || chips.some((c) => c.ok)
+  const otherSend: ChatSendMode = busySend === 'queue' ? 'interject' : 'queue'
 
   // The row the turn is writing into right now — the only one revealed at a
   // steady rate rather than painted the instant its bytes arrive (see
@@ -712,7 +717,9 @@ export const ChatView = React.memo(function ChatView({
     const seen = new Set<string>()
     const out: { id: string; uuid: string; at: number; text: string }[] = []
     for (const e of entries) {
-      if (e.role !== 'you' || e.kind !== 'text') continue
+      // An interjected message opened no turn, so the CLI has nothing to rewind
+      // to there (see `interjected` in shared/types).
+      if (e.role !== 'you' || e.kind !== 'text' || e.interjected) continue
       const uuid = e.id.includes('#') ? e.id.slice(0, e.id.indexOf('#')) : e.transcriptUuid
       if (!uuid || seen.has(uuid)) continue
       seen.add(uuid)
@@ -735,7 +742,9 @@ export const ChatView = React.memo(function ChatView({
     const seen = new Set<string>()
     const out: { id: string; at: number; text: string; turn: number }[] = []
     for (const e of entries) {
-      if (e.role !== 'you' || e.kind !== 'text') continue
+      // One entry per turn, and an interjected message rides a turn someone
+      // else's message opened.
+      if (e.role !== 'you' || e.kind !== 'text' || e.interjected) continue
       const key = e.id.includes('#') ? e.id.slice(0, e.id.indexOf('#')) : e.id
       if (seen.has(key)) continue
       seen.add(key)
@@ -1067,9 +1076,11 @@ export const ChatView = React.memo(function ChatView({
       onPeekChat: openPeek,
       peekChat,
       onGoToChat: selectSession,
+      onSendNow: (id: string) => void sendQueuedNow(session.id, id),
       chatModel: chat?.model ?? null
     }),
     [
+      sendQueuedNow,
       chat?.model,
       openPeek,
       peekChat,
@@ -1148,7 +1159,7 @@ export const ChatView = React.memo(function ChatView({
     setChips((c) => [...c, ...next])
   }
 
-  const send = (): void => {
+  const send = (mode: ChatSendMode): void => {
     const text = draft.trim()
     // A refusal cannot be sent — it is the same chip in a failed state, carrying
     // its reason, attached to the thing that caused it rather than to a toast
@@ -1164,7 +1175,7 @@ export const ChatView = React.memo(function ChatView({
     // round trip later, so this scrolls the composer's own reflow into place and
     // the layout effect above catches the row when it lands.
     stickToBottom()
-    void sendChat(session.id, text, ready).then((ok) => {
+    void sendChat(session.id, text, ready, mode).then((ok) => {
       // The process was gone — nothing was written and no row will ever appear
       // for it. Clearing the box optimistically is right (the send all but always
       // works, and a box that empties on Enter is the whole feel of a composer),
@@ -1218,7 +1229,7 @@ export const ChatView = React.memo(function ChatView({
     }
     if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault()
-      send()
+      send(e.ctrlKey || e.metaKey ? otherSend : busySend)
     }
   }
 
@@ -2006,7 +2017,7 @@ export const ChatView = React.memo(function ChatView({
                     void addFiles(items)
                   }
                 }}
-                placeholder={placeholderFor(chat?.open ?? false, !!blocking, working)}
+                placeholder={placeholderFor(chat?.open ?? false, !!blocking, working, busySend)}
                 // Chromium's spellchecker has nothing useful to say about what is
                 // typed here — a prompt is paths, flags, identifiers, model ids and
                 // code — so it underlined most of every message, and a red squiggle
@@ -2075,37 +2086,24 @@ export const ChatView = React.memo(function ChatView({
                 }}
               >
                 <span style={{ fontFamily: MONO, fontSize: TYPE.gutter, color: CHAT.dim4 }}>
-                  {working ? 'esc interrupt · ⏎ queue' : '⏎ send · ⇧⏎ newline'}
+                  {composerHint(working, busySend, draft)}
                 </span>
                 {/* Mirrors Enter, and the only reason it exists is that Enter is
                     invisible. Interrupt deliberately did *not* take this slot: a
                     button that changes what it does under your cursor mid-turn is
-                    how you cancel a turn you meant to send. */}
-                <button
-                  onClick={send}
-                  disabled={!canSend}
-                  // The one control that opts out of the window's 1.32 hover
-                  // (see GLOBAL_CSS): that number is tuned for the transparent
-                  // chips it mostly lands on, and on a saturated fill it reads
-                  // as the button changing colour rather than lighting up.
-                  data-send=""
-                  style={{
-                    padding: '6px 16px',
-                    border: 0,
-                    fontFamily: MONO,
-                    fontSize: TYPE.code,
-                    fontWeight: 500,
-                    transition: '.14s',
-                    // The one filled warm control in the window. Disabled drops
-                    // to the well rather than dimming the fill — a 40%-opacity
-                    // red still reads as a red button you are allowed to press.
-                    background: canSend ? CHAT.send : CHAT.well,
-                    color: canSend ? CHAT.onAccent : CHAT.dim2,
-                    cursor: canSend ? 'pointer' : 'default'
+                    how you cancel a turn you meant to send. Its label does change
+                    mid-turn, but only between ways of sending. */}
+                <SendControl
+                  canSend={canSend}
+                  working={working}
+                  mode={busySend}
+                  command={draft.trimStart().startsWith('/')}
+                  onSend={send}
+                  onPickMode={(m) => {
+                    setBusySend(m)
+                    inputRef.current?.focus()
                   }}
-                >
-                  send
-                </button>
+                />
               </div>
             </div>
           </div>
@@ -2168,15 +2166,227 @@ function isWorking(entries: ChatEntry[]): boolean {
  *
  * The blocking one used to promise a redirect. It never worked and could not:
  * a CLI parked on a `can_use_tool` reads no further stdin until the request is
- * answered, so the message went nowhere (verified on 2.1.261). It queues now,
- * like every other message typed into a turn that is already running, and it
- * says so.
+ * answered, so the message went nowhere (verified on 2.1.261). A queued one
+ * waits for the turn to end and an interjected one is read once the card is
+ * answered, and each says which it will be.
  */
-function placeholderFor(open: boolean, blocking: boolean, working: boolean): string {
+function placeholderFor(open: boolean, blocking: boolean, working: boolean, mode: ChatSendMode): string {
   if (!open) return 'Connecting…'
-  if (blocking) return 'Answer above, or queue a follow-up…'
-  if (working) return 'Type to queue a follow-up…'
+  if (blocking) return mode === 'interject' ? 'Answer above, or add to this turn…' : 'Answer above, or queue a follow-up…'
+  if (working) return mode === 'interject' ? 'Type to add to this turn…' : 'Type to queue a follow-up…'
   return 'Ask, or paste an image with Ctrl+V…'
+}
+
+/** How a send that is not a plain send is named, in the hint, the button and the menu. */
+const SEND_MODES: Record<ChatSendMode, { glyph: string; label: string; detail: string }> = {
+  queue: { glyph: '◷', label: 'queue', detail: 'waits, then runs as a turn of its own' },
+  interject: { glyph: '↪', label: 'interject', detail: 'joins this turn at the agent’s next step' }
+}
+
+/**
+ * The footer's promise, which has to match what the key does. A slash command
+ * is never written into a running turn (see ChatService.mayInterject), so with
+ * one in the box both keys queue, and the hint stops offering the other.
+ */
+function composerHint(working: boolean, mode: ChatSendMode, draft: string): string {
+  if (!working) return '⏎ send · ⇧⏎ newline'
+  if (draft.trimStart().startsWith('/')) return 'esc interrupt · ⏎ queue'
+  const other: ChatSendMode = mode === 'queue' ? 'interject' : 'queue'
+  return `esc interrupt · ⏎ ${SEND_MODES[mode].label} · ctrl⏎ ${SEND_MODES[other].label}`
+}
+
+/**
+ * The send button, split: the face sends the way Enter does, and the caret
+ * picks which way that is while a turn runs. The pick is a standing preference
+ * (`Config.chatBusySend`), not a one-off, because it is a way of working and
+ * Ctrl+Enter already covers "this once, the other way".
+ *
+ * The caret stays live when there is nothing to send — choosing how you will
+ * send is not sending — and it is there with no turn running too, so the
+ * choice can be made before it matters. The menu opens upward, being at the
+ * bottom of the window, and is dismissed by a click anywhere else or by Esc,
+ * which it claims in the capture phase so the view's own Esc listener does
+ * not also read it as "stop the turn".
+ */
+function SendControl({
+  canSend,
+  working,
+  mode,
+  command,
+  onSend,
+  onPickMode
+}: {
+  canSend: boolean
+  working: boolean
+  mode: ChatSendMode
+  /** a slash command is in the box, which only ever queues */
+  command: boolean
+  onSend: (mode: ChatSendMode) => void
+  onPickMode: (mode: ChatSendMode) => void
+}): React.ReactElement {
+  const [open, setOpen] = React.useState(false)
+  const ref = React.useRef<HTMLDivElement>(null)
+
+  React.useEffect(() => {
+    if (!open) return
+    const onDown = (e: MouseEvent): void => {
+      if (!ref.current?.contains(e.target as Node)) setOpen(false)
+    }
+    const onKey = (e: KeyboardEvent): void => {
+      if (e.key !== 'Escape') return
+      e.preventDefault()
+      setOpen(false)
+    }
+    window.addEventListener('mousedown', onDown)
+    window.addEventListener('keydown', onKey, true)
+    return () => {
+      window.removeEventListener('mousedown', onDown)
+      window.removeEventListener('keydown', onKey, true)
+    }
+  }, [open])
+
+  const face = !working ? 'send' : command ? SEND_MODES.queue.label : SEND_MODES[mode].label
+  const fill = (on: boolean): React.CSSProperties => ({
+    border: 0,
+    fontFamily: MONO,
+    fontSize: TYPE.code,
+    fontWeight: 500,
+    transition: '.14s',
+    // The one filled warm control in the window. Disabled drops to the well
+    // rather than dimming the fill — a 40%-opacity red still reads as a red
+    // button you are allowed to press.
+    background: on ? CHAT.send : CHAT.well,
+    color: on ? CHAT.onAccent : CHAT.dim2,
+    cursor: 'pointer'
+  })
+
+  return (
+    // The 1px gap is the divider: the composer's own fill showing through
+    // between the halves, so the seam needs no colour of its own.
+    <div ref={ref} style={{ position: 'relative', display: 'flex', gap: 1 }}>
+      <button
+        onClick={() => onSend(mode)}
+        disabled={!canSend}
+        // The one control that opts out of the window's 1.32 hover (see
+        // GLOBAL_CSS): that number is tuned for the transparent chips it mostly
+        // lands on, and on a saturated fill it reads as the button changing
+        // colour rather than lighting up.
+        data-send=""
+        style={{
+          ...fill(canSend),
+          padding: '6px 12px 6px 16px',
+          borderTopRightRadius: 0,
+          borderBottomRightRadius: 0,
+          cursor: canSend ? 'pointer' : 'default'
+        }}
+      >
+        {face}
+      </button>
+      <button
+        onClick={() => setOpen((o) => !o)}
+        data-send=""
+        title="What Enter does while Claude is working"
+        style={{
+          ...fill(canSend),
+          padding: '6px 8px',
+          borderTopLeftRadius: 0,
+          borderBottomLeftRadius: 0,
+          fontSize: 9
+        }}
+      >
+        {open ? '▲' : '▼'}
+      </button>
+
+      {open && (
+        <div
+          style={{
+            position: 'absolute',
+            right: 0,
+            bottom: 'calc(100% + 8px)',
+            zIndex: 20,
+            width: 300,
+            background: CHAT.card,
+            border: `1px solid ${CHAT.border}`,
+            borderRadius: CHAT.radiusCard,
+            boxShadow: '0 18px 44px -16px var(--shadow)',
+            overflow: 'hidden',
+            animation: 'vpop .12s ease-out'
+          }}
+        >
+          <div
+            style={{
+              padding: '9px 12px 7px',
+              fontFamily: MONO,
+              fontSize: 11.5,
+              color: CHAT.dim3
+            }}
+          >
+            while claude is working, ⏎ will…
+          </div>
+          {(['queue', 'interject'] as const).map((m) => {
+            const on = m === mode
+            const { glyph, label, detail } = SEND_MODES[m]
+            return (
+              <button
+                key={m}
+                onClick={() => {
+                  onPickMode(m)
+                  setOpen(false)
+                }}
+                style={{
+                  display: 'flex',
+                  alignItems: 'baseline',
+                  gap: 10,
+                  width: '100%',
+                  textAlign: 'left',
+                  border: 0,
+                  borderRadius: 0,
+                  borderLeft: `2px solid ${on ? CHAT.you : 'transparent'}`,
+                  background: on ? CHAT.hover : 'transparent',
+                  padding: '8px 12px 8px 10px',
+                  cursor: 'pointer'
+                }}
+              >
+                <span
+                  style={{
+                    flex: 'none',
+                    width: 14,
+                    textAlign: 'center',
+                    fontFamily: MONO,
+                    color: m === 'interject' ? CHAT.you : CHAT.dim3
+                  }}
+                >
+                  {glyph}
+                </span>
+                <span style={{ display: 'flex', flexDirection: 'column', gap: 2, minWidth: 0 }}>
+                  <span style={{ fontSize: 12.5, color: on ? CHAT.text : CHAT.prose, fontWeight: on ? 500 : 400 }}>
+                    {label}
+                  </span>
+                  <span style={{ fontSize: 11.5, color: CHAT.dim3 }}>{detail}</span>
+                </span>
+                {on && (
+                  <span style={{ marginLeft: 'auto', fontFamily: MONO, fontSize: 11.5, color: CHAT.dim3 }}>
+                    ⏎
+                  </span>
+                )}
+              </button>
+            )
+          })}
+          <div
+            style={{
+              borderTop: `1px solid ${CHAT.border}`,
+              padding: '7px 12px 8px',
+              fontFamily: MONO,
+              fontSize: 11.5,
+              color: CHAT.dim4
+            }}
+          >
+            ctrl⏎ sends the other way · a /command always queues
+          </div>
+        </div>
+      )}
+    </div>
+  )
 }
 
 // ---- chrome ---------------------------------------------------------------
@@ -3417,6 +3627,9 @@ function ChatPeek({
       onRetry: () => {},
       onPeekChat: handlers.onGoToChat,
       peekChat: null,
+      // The peeked chat's own queue, never this one's: `you:<turn>` ids are per
+      // chat, so this chat's handler could promote a different message.
+      onSendNow: (id: string) => void useStore.getState().sendQueuedNow(chat, id),
       chatModel: model
     }),
     [handlers, chat, bodies, images, model, loadBody, loadImage]

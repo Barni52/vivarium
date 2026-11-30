@@ -30,6 +30,7 @@ import { ASK_USER_TOOL, CREATE_CHAT_TOOL, SEND_TO_CHAT_TOOL, readRelayed } from 
 // 20-transcript sample, of which 1 877 were `total_tokens_reminder` — injected
 // context, not conversation. New line types keep appearing as Claude Code ships:
 // a whitelist degrades by missing something, a blacklist by rendering garbage.
+// The one attachment it reads is a typed `queued_command` (see queuedCommand).
 //
 // **`isSidechain` is never filtered on here, and that corrects the spec.** The
 // rule inherited from #7 was "drop isSidechain in the main mapper", read off 20
@@ -752,6 +753,9 @@ export class ChatMapper {
       case 'system':
         this.system(line, stamp)
         break
+      case 'attachment':
+        this.queuedCommand(line, stamp, touched)
+        break
       default:
         break // whitelist: everything else is injected context or bookkeeping
     }
@@ -846,6 +850,41 @@ export class ChatMapper {
       return
     }
     texts.forEach((t, i) => this.userText(t.text, t.id, at, i === 0 ? chips : [], touched))
+  }
+
+  /**
+   * A message the CLI took in **while a turn was already running** — what an
+   * interject becomes (ChatService.interject). It is not a `user` line: the CLI
+   * files it as an `attachment` of type `queued_command`, holding the prompt as
+   * it was written, at the point in the turn where the agent read it. Mapped as
+   * the user line it would otherwise have been, and tagged, which is also how a
+   * settle tells that the turn took it.
+   *
+   * Only what somebody typed. The same attachment carries a background agent's
+   * notification (`commandMode: 'task-notification'`) and several kinds of
+   * injected context (`isMeta`), none of which is a message, and all of which
+   * stay as unrendered as they were before this case existed.
+   */
+  private queuedCommand(line: Json, at: number, touched: ChatEntry[]): void {
+    const a = obj(line.attachment)
+    if (!a || str(a.type) !== 'queued_command' || a.isMeta === true) return
+    const mode = str(a.commandMode)
+    if (mode && mode !== 'prompt') return
+    const before = this.entries.length
+    this.user(
+      {
+        type: 'user',
+        uuid: str(line.uuid) || str(a.source_uuid),
+        timestamp: line.timestamp,
+        message: { role: 'user', content: a.prompt }
+      },
+      at,
+      touched
+    )
+    for (let i = before; i < this.entries.length; i++) {
+      const e = this.entries[i]
+      if (e.kind === 'text' && e.role === 'you') e.interjected = 'read'
+    }
   }
 
   /**

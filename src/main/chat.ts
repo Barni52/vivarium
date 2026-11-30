@@ -4,6 +4,7 @@ import type {
   AgentActivityEvent,
   ChatAnswer,
   ChatAttachment,
+  ChatSendMode,
   ChatBlockingCard,
   ChatChip,
   ChatContextUsage,
@@ -97,6 +98,18 @@ function prose(entries: ChatEntry[]): number {
   let n = 0
   for (const e of entries) if (e.kind === 'text' && e.role === 'claude') n += e.md.trim().length
   return n
+}
+
+/**
+ * How many interjected messages a read found, by transcript line: one message
+ * with several text blocks maps to several rows sharing the line's uuid.
+ */
+function countInterjected(entries: ChatEntry[]): number {
+  const lines = new Set<string>()
+  for (const e of entries) {
+    if (e.kind === 'text' && e.interjected === 'read') lines.add(e.id.slice(0, e.id.indexOf('#')))
+  }
+  return lines.size
 }
 
 // ---- chat naming --------------------------------------------------------
@@ -634,6 +647,14 @@ interface QueuedSend {
   attachments: ChatAttachment[]
 }
 
+/** A message written into a running turn, until a read of the transcript places it. */
+interface Interject {
+  /** the optimistic row's id, which is never a transcript id (no `#`) */
+  id: string
+  /** the turn it was written into */
+  turn: number
+}
+
 /** Who wrote a message into a chat, when it was another chat rather than you. */
 export interface AgentSender {
   id: string
@@ -793,6 +814,20 @@ interface Live {
    * (see `send`, `startNext`).
    */
   queue: QueuedSend[]
+  /**
+   * Messages written into a running turn (see `interject`), oldest first, that
+   * no transcript read has accounted for yet. Nothing on the stream says when
+   * the CLI takes one in, so the settle of the turn each was written into
+   * decides: one found there as a `queued_command` landed, one not found is
+   * about to open a turn of its own and moves to `carried`.
+   */
+  interjects: Interject[]
+  /**
+   * Interjects the turn they were written into ended without taking. The CLI
+   * runs them as a turn of their own once it is free, so the next turn to open
+   * adopts their rows (see `adoptCarried`).
+   */
+  carried: Interject[]
   /**
    * This turn has emitted at least one frame, so the CLI is provably alive and
    * a later silence means "busy" rather than "broken" (see SILENCE_BUSY_MS).
@@ -1047,6 +1082,8 @@ function hostRuntime(project: Project): ChatRuntime {
 
 export class ChatService {
   private live = new Map<string, Live>()
+  /** makes interject row ids unique; see `interject` */
+  private interjectSeq = 0
   /**
    * The `list_models` answer, cached **per project**, for the app run.
    *
@@ -1259,6 +1296,8 @@ export class ChatService {
       turnRunning: false,
       inFlight: [],
       queue: [],
+      interjects: [],
+      carried: [],
       spoke: false,
       slowTurn: false,
       interrupted: false,
@@ -1573,7 +1612,11 @@ export class ChatService {
     // finished agent must not wait on a turn whose prose is still landing, and
     // the mutation is idempotent, so a re-read applying it twice is a no-op.
     if (foreign.length) this.upsert(l, foreign)
-    if (mapper.entries.length === 0) return
+    // Also before the withholding check, and for the same reason: where an
+    // interject went is decided by its `queued_command` line, which was written
+    // when the CLI took it in — long before the prose a short read is missing.
+    this.placeInterjects(l, turn, countInterjected(mapper.entries))
+    if (mapper.entries.length === 0) return this.adoptIfLater(l, turn)
 
     // How much prose the stream painted, against how much the transcript holds.
     // A settle is a *replacement*, so a file still one line behind deletes the
@@ -1607,6 +1650,7 @@ export class ChatService {
     // real but bounded (no transcript uuids on its rows, so it cannot be aimed
     // at by a revert), where deleting it is not bounded at all.
     if (landed < painted) {
+      this.adoptIfLater(l, turn)
       if (attempt + 1 >= SETTLE_ATTEMPTS) return
       setTimeout(() => {
         // Not if a follow-up has since started: rows are replaced by appending
@@ -1637,7 +1681,13 @@ export class ChatService {
     // mapper puts a `turn_duration` row when this same conversation is reloaded
     // from disk, so a settled turn and a reopened one draw identically.
     const clock = l.entries.filter((e) => e.turn === turn && e.kind === 'turn')
-    const settled = [...mapper.entries, ...clock]
+    // An interject the turn never took is still this turn's row until the turn
+    // the CLI runs it in adopts it, and the replacement below would delete it in
+    // between — on a re-read too, so this asks `carried` rather than what this
+    // read decided. Under the clock: it was not part of the work it timed.
+    const carried = new Set(l.carried.map((c) => c.id))
+    const unread = l.entries.filter((e) => e.turn === turn && carried.has(e.id))
+    const settled = [...mapper.entries, ...clock, ...unread]
     keepEndedRows(settled, l.entries)
     // Dropped by id as well as by turn. A transcript line can be mapped under
     // one turn and then again under another — a `set_model` writes a `Set model
@@ -1655,6 +1705,7 @@ export class ChatService {
       entries: this.wireEntries(settled)
     })
     this.emit({ kind: 'todo', sessionId: l.session.id, todos: [...l.todos.values()] })
+    this.adoptIfLater(l, turn)
     // Beat two of the naming, here rather than in `result` because it reads
     // `l.entries` and this is the point at which they are the transcript's
     // version rather than the stream's. A no-op unless a title is owed.
@@ -2471,15 +2522,31 @@ export class ChatService {
     if (!r.ok) return
     const { lines, bytes } = takeTurn(completeLines(r.text).complete)
     this.accounted(l, from + bytes)
+    const mapper = new ChatMapper(turn)
+    const now = Date.now()
+    for (const line of lines) mapper.feed(line, now)
+    // An interject is placed whether or not the turn was cut. One the turn took
+    // keeps its streamed row, which nothing will replace, so it is retagged here;
+    // one it did not take is what the CLI runs next, Esc or no Esc — the same
+    // reason an aborted turn still flushes the queue.
+    const landed = countInterjected(mapper.entries)
+    const taken = l.interjects.filter((i) => i.turn === turn).slice(0, landed)
+    this.placeInterjects(l, turn, landed)
+    const read: ChatEntry[] = []
+    for (const t of taken) {
+      const e = l.entries.find((x) => x.id === t.id)
+      if (e?.kind === 'text') read.push({ ...e, interjected: 'read' })
+    }
+    if (read.length) this.upsert(l, read)
+    this.adoptIfLater(l, turn)
     // The same object, not the same id: a revert or a /clear that landed during
     // the read has replaced the log and restarted the turn numbers, so `you:<turn>`
     // can already name a newer message — and `upsert` appends a row it cannot
     // find, which would put an abandoned one back.
     if (row?.kind !== 'text' || !l.entries.includes(row)) return
-    const mapper = new ChatMapper(turn)
-    const now = Date.now()
-    for (const line of lines) mapper.feed(line, now)
-    const opener = mapper.entries.find((e) => e.role === 'you' && e.kind === 'text' && e.id.includes('#'))
+    const opener = mapper.entries.find(
+      (e) => e.role === 'you' && e.kind === 'text' && e.id.includes('#') && !e.interjected
+    )
     if (!opener) return
     this.upsert(l, [{ ...row, transcriptUuid: opener.id.slice(0, opener.id.indexOf('#')) }])
   }
@@ -2737,9 +2804,10 @@ export class ChatService {
 
   // ---- the public surface -------------------------------------------------
   /**
-   * Send a turn — or queue it behind the one that is still running.
+   * Send a turn — or, while one is running, queue it behind that turn or
+   * write it into it, whichever `mode` asks for.
    *
-   * **A follow-up is held here, never written into a running turn.** Claude
+   * **A queued follow-up is held here, never written into a running turn.** Claude
    * Code's own composer offers `⏎ queue` and the TUI queues it client-side;
    * over stream-json there is no such queue, and what the CLI does with a
    * message that arrives mid-turn depends entirely on *when* it lands. All
@@ -2765,6 +2833,11 @@ export class ChatService {
    * what makes the count true again. It is also exactly what the TUI does: a
    * queued message is a turn of its own, sent when the one before it ends.
    *
+   * **Steering is the other thing you can ask for** (`interject`), and it is
+   * the first behaviour above taken on purpose: no new turn, no new clock, the
+   * message rides the turn already counted. The two that are not steering are
+   * what `interject` and the settles that follow it have to absorb.
+   *
    * String content and block-array content are different mechanisms: with
    * `content` as a string the *CLI* expands a leading slash command, while in a
    * block array — which any inline attachment forces — expansion never happens
@@ -2773,11 +2846,142 @@ export class ChatService {
    * `shouldQuery: false` message carrying the blocks (no turn, no cost), then the
    * command as a plain string.
    */
-  async send(sessionId: string, text: string, attachments: ChatAttachment[]): Promise<boolean> {
+  async send(
+    sessionId: string,
+    text: string,
+    attachments: ChatAttachment[],
+    mode: ChatSendMode = 'queue'
+  ): Promise<boolean> {
     const l = this.live.get(sessionId)
     if (!l?.proc) return false
-    this.enqueue(l, text, text, attachments)
+    if (mode === 'interject' && this.mayInterject(l, text)) this.interject(l, text, attachments)
+    else this.enqueue(l, text, text, attachments)
     return true
+  }
+
+  /**
+   * Take a message that is waiting in the queue and write it into the running
+   * turn instead — the "send now" on a queued row. False when it is no longer
+   * waiting (its turn opened in the meantime) or could not be interjected.
+   */
+  sendQueuedNow(sessionId: string, entryId: string): boolean {
+    const l = this.live.get(sessionId)
+    if (!l?.proc) return false
+    const i = l.queue.findIndex((q) => `you:${q.turn}` === entryId)
+    const row = l.entries.find((e) => e.id === entryId)
+    if (i < 0 || row?.kind !== 'text' || row.relay || !this.mayInterject(l, l.queue[i].text)) return false
+    const [item] = l.queue.splice(i, 1)
+    // The row keeps its id and its place and only changes hands: the turn number
+    // it claimed at send is simply never opened, and the row joins the running
+    // turn, whose settle replaces it like any other interject's.
+    const turn = activeTurn(l)
+    this.writeInterject(l, item.text, item.attachments)
+    this.upsert(l, [{ ...row, turn, queued: undefined, interjected: 'sent' }])
+    l.interjects.push({ id: row.id, turn })
+    return true
+  }
+
+  /**
+   * Can this message go into the running turn?
+   *
+   * Only with a turn running — with none, `interject` would be a plain send
+   * and the caller falls back to exactly that. And never a slash command: the
+   * CLI expands one only where it opens a turn, and what the useful ones do
+   * (`/compact`, `/clear`, `/effort`) is meaningless halfway through somebody
+   * else's.
+   */
+  private mayInterject(l: Live, text: string): boolean {
+    return l.turnRunning && l.inFlight.length > 0 && !text.trimStart().startsWith('/')
+  }
+
+  /**
+   * Write a message into the turn that is running, where the CLI takes it in at
+   * the agent's next step (`priority: 'next'`), and paint its row.
+   *
+   * Nothing about the turn changes: no number is claimed, no clock is started
+   * and `inFlight` is left alone, because the CLI answers both messages inside
+   * the one turn and emits one `result` for it. Nothing on the stream says
+   * when the message was read either — that is reported only when
+   * `--replay-user-messages` is on, which would echo every prompt this file
+   * writes — so the row stays `sent` until the turn's settle finds it in the
+   * transcript (see `placeInterjects`).
+   */
+  private interject(l: Live, text: string, attachments: ChatAttachment[]): void {
+    const turn = activeTurn(l)
+    // Never a transcript id (no `#`), never a queued row's `you:<turn>`.
+    this.interjectSeq += 1
+    const id = `you:${turn}:i${this.interjectSeq}`
+    this.writeInterject(l, text, attachments)
+    this.appendEntries(l, [
+      {
+        id,
+        role: 'you',
+        at: Date.now(),
+        turn,
+        kind: 'text',
+        md: text,
+        interjected: 'sent',
+        chips: attachments.length
+          ? attachments.map((a, i) => this.chipFor(l, a, `${id}#img#${i}`))
+          : undefined
+      }
+    ])
+    l.interjects.push({ id, turn })
+  }
+
+  private writeInterject(l: Live, text: string, attachments: ChatAttachment[]): void {
+    const { prose, blocks } = composeMessage(text, attachments)
+    this.write(l, {
+      type: 'user',
+      message: { role: 'user', content: blocks.length ? [...blocks, { type: 'text', text: prose }] : prose },
+      parent_tool_use_id: null,
+      priority: 'next'
+    })
+  }
+
+  /**
+   * Decide what became of the messages interjected into `turn`, now that a read
+   * of its transcript has found `landed` of them as `queued_command` lines.
+   *
+   * Matched by count, oldest first, because the CLI takes them in the order they
+   * were written. Those it found are done with: the settle's rows replace them.
+   * The rest arrived too late — after the turn's last tool call, where the CLI
+   * no longer reads its queue — and run as a turn of their own once it is free,
+   * so they are carried to whichever turn opens next.
+   */
+  private placeInterjects(l: Live, turn: number, landed: number): void {
+    const mine = l.interjects.filter((i) => i.turn === turn)
+    if (mine.length === 0) return
+    l.interjects = l.interjects.filter((i) => i.turn !== turn)
+    l.carried.push(...mine.slice(landed))
+  }
+
+  /**
+   * Give the carried interjects' rows to `turn`, the turn the CLI is running
+   * them in: they open it rather than ride it, so the tag comes off, and its
+   * settle replaces them with the transcript's own line. Upserted by id, so
+   * each stays where it was typed.
+   */
+  private adoptCarried(l: Live, turn: number): void {
+    if (l.carried.length === 0) return
+    const rows: ChatEntry[] = []
+    for (const c of l.carried) {
+      const row = l.entries.find((e) => e.id === c.id)
+      if (row?.kind === 'text') rows.push({ ...row, turn, interjected: undefined })
+    }
+    l.carried = []
+    if (rows.length) this.upsert(l, rows)
+  }
+
+  /**
+   * Adopt the carried interjects into the running turn, if one opened after
+   * `turn` before its read decided anything. Usually none has: the CLI's next
+   * turn shows itself with a model frame, a second or more after the `result`
+   * the read follows. When one has — a queued message started at that
+   * `result`, or a slow read — waiting for a turn to open would wait past it.
+   */
+  private adoptIfLater(l: Live, turn: number): void {
+    if (l.turnRunning && activeTurn(l) > turn) this.adoptCarried(l, activeTurn(l))
   }
 
   /**
@@ -2910,14 +3114,7 @@ export class ChatService {
    */
   private startTurn(l: Live, item: QueuedSend): void {
     const { turn, text, attachments } = item
-    const paths = attachments.filter((a) => a.kind === 'path')
-    const inline = attachments.filter((a) => a.kind !== 'path')
-    // Path chips need no split — they are text, and they land in $ARGUMENTS,
-    // which is arguably what you meant by attaching them to a command.
-    const trailer = paths.length
-      ? `\n\n${ATTACH_OPEN}\n${paths.map((p) => (p.kind === 'path' ? p.containerPath : '')).join('\n')}\n${ATTACH_CLOSE}`
-      : ''
-    const prose = `${text}${trailer}`
+    const { prose, blocks } = composeMessage(text, attachments)
     const isCommand = text.trimStart().startsWith('/')
 
     // Before this turn's message reaches the pipe, not after: a turn is the only
@@ -2930,6 +3127,7 @@ export class ChatService {
 
     l.inFlight.push(turn)
     l.turnRunning = true
+    this.adoptCarried(l, turn)
     l.interrupted = false
     l.malformed = 0
     l.mapper = null
@@ -2942,8 +3140,7 @@ export class ChatService {
     // earning it with a first frame that will not come in time.
     l.slowTurn = SLOW_COMMANDS.has(leadingCommand(text) ?? '')
 
-    if (inline.length > 0) {
-      const blocks = inline.map((a) => inlineBlock(a))
+    if (blocks.length > 0) {
       if (isCommand) {
         // Blocks first with shouldQuery: false — zero-cost, no model call, and
         // the following string turn sees it.
@@ -3039,6 +3236,8 @@ export class ChatService {
     const turn = l.turn
     l.inFlight.push(turn)
     l.turnRunning = true
+    // The turn an interject that arrived too late opens: it is that message's.
+    this.adoptCarried(l, turn)
     l.interrupted = false
     l.malformed = 0
     l.mapper = null
@@ -3082,6 +3281,11 @@ export class ChatService {
    * text with it, where one that says so can still be read and copied back out.
    */
   private dropQueue(l: Live): void {
+    // An interject is already in the pipe, so there is nothing to re-tag: it went,
+    // and whether the CLI read it before it died is in the transcript, which a
+    // reopen reads. Only the bookkeeping that would place it goes.
+    l.interjects = []
+    l.carried = []
     if (l.queue.length === 0) return
     const rows: ChatEntry[] = []
     for (const q of l.queue) {
@@ -3247,7 +3451,7 @@ export class ChatService {
     // `to` is the end of the file **as it was read above**, not as it is now. The
     // pops appended one `last-prompt` marker each, and those sit past that mark —
     // outside the range on purpose, since they are not abandoned, and invisible
-    // either way because the mapper whitelists `user | assistant | system`. What
+    // either way because the mapper reads none but message lines. What
     // has to be inside the range is every message line of the discarded branch,
     // and all of those were written before the first pop.
     const from = users[users.findIndex((u) => u.uuid === landed)].offset
@@ -3920,6 +4124,22 @@ function commandNamesFrom(paths: string[]): string[] {
     if (rel) names.push(rel.split('/').join(':'))
   }
   return names
+}
+
+/**
+ * A message as it is written into the pipe: the text with any attached paths
+ * appended as a trailer the mapper reads back into chips, and the inline
+ * attachments as content blocks. Path chips need no block — they are text, and
+ * in front of a command they land in $ARGUMENTS, which is arguably what you
+ * meant by attaching them to one.
+ */
+function composeMessage(text: string, attachments: ChatAttachment[]): { prose: string; blocks: Json[] } {
+  const paths = attachments.flatMap((a) => (a.kind === 'path' ? [a.containerPath] : []))
+  const trailer = paths.length ? `\n\n${ATTACH_OPEN}\n${paths.join('\n')}\n${ATTACH_CLOSE}` : ''
+  return {
+    prose: `${text}${trailer}`,
+    blocks: attachments.filter((a) => a.kind !== 'path').map((a) => inlineBlock(a))
+  }
 }
 
 /**

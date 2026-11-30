@@ -6,6 +6,7 @@ import type {
   BadgePayload,
   ChatAnswer,
   ChatAttachment,
+  ChatSendMode,
   ChatEntry,
   ChatEvent,
   ChatEffort,
@@ -66,6 +67,8 @@ const api = {
     ipcRenderer.invoke(CH.removeSession, projectId, sessionId),
   /** The chat window's zoom factor — one setting for every chat session. */
   setChatZoom: (value: number): Promise<void> => ipcRenderer.invoke(CH.setChatZoom, value),
+  /** What Enter does while a chat's turn runs — one setting for every chat session. */
+  setChatBusySend: (mode: ChatSendMode): Promise<void> => ipcRenderer.invoke(CH.setChatBusySend, mode),
   reorderProjects: (orderedIds: string[]): Promise<Config> =>
     ipcRenderer.invoke(CH.reorderProjects, orderedIds),
   // folderId null = loose in the project
@@ -185,8 +188,14 @@ const api = {
   // chat sessions
   chatOpen: (projectId: string, sessionId: string, retry = false): Promise<ChatOpenResult> =>
     ipcRenderer.invoke(CH.chatOpen, projectId, sessionId, retry),
-  chatSend: (sessionId: string, text: string, attachments: ChatAttachment[]): Promise<boolean> =>
-    ipcRenderer.invoke(CH.chatSend, sessionId, text, attachments),
+  chatSend: (
+    sessionId: string,
+    text: string,
+    attachments: ChatAttachment[],
+    mode: ChatSendMode
+  ): Promise<boolean> => ipcRenderer.invoke(CH.chatSend, sessionId, text, attachments, mode),
+  chatSendQueuedNow: (sessionId: string, entryId: string): Promise<boolean> =>
+    ipcRenderer.invoke(CH.chatSendQueuedNow, sessionId, entryId),
   chatInterrupt: (sessionId: string): Promise<void> =>
     ipcRenderer.invoke(CH.chatInterrupt, sessionId),
   chatTaskOutput: (sessionId: string, toolUseId: string): Promise<ChatShellOutput> =>

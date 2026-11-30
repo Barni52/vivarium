@@ -10,6 +10,7 @@ import type {
   BadgePayload,
   ChatAnswer,
   ChatAttachment,
+  ChatSendMode,
   ChatEntry,
   ChatEvent,
   ChatEffort,
@@ -792,6 +793,13 @@ export function registerIpc(win: BrowserWindow, store: ConfigStore): void {
     })
   })
 
+  ipcMain.handle(CH.setChatBusySend, async (_e, mode: ChatSendMode): Promise<void> => {
+    await store.mutate((cfg) => {
+      cfg.chatBusySend = mode === 'interject' ? 'interject' : 'queue'
+      return cfg
+    })
+  })
+
   ipcMain.handle(CH.reorderProjects, async (_e, orderedIds: string[]): Promise<Config> => {
     return store.mutate((cfg) => {
       const byId = new Map(cfg.projects.map((p) => [p.id, p]))
@@ -1386,8 +1394,18 @@ export function registerIpc(win: BrowserWindow, store: ConfigStore): void {
 
   ipcMain.handle(
     CH.chatSend,
-    (_e, sessionId: string, text: string, attachments: ChatAttachment[]): Promise<boolean> =>
-      chat.send(sessionId, text, attachments ?? [])
+    (
+      _e,
+      sessionId: string,
+      text: string,
+      attachments: ChatAttachment[],
+      mode: ChatSendMode
+    ): Promise<boolean> =>
+      chat.send(sessionId, text, attachments ?? [], mode === 'interject' ? 'interject' : 'queue')
+  )
+
+  ipcMain.handle(CH.chatSendQueuedNow, (_e, sessionId: string, entryId: string): boolean =>
+    chat.sendQueuedNow(sessionId, entryId)
   )
 
   ipcMain.handle(

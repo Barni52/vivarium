@@ -246,6 +246,8 @@ export interface LogHandlers {
   peekChat: string | null
   /** switch to another chat */
   onGoToChat: (chatId: string) => void
+  /** write a queued message into the running turn instead of waiting */
+  onSendNow: (entryId: string) => void
   /** the model this log's chat runs on, which a subagent's model is compared with */
   chatModel: string | null
 }
@@ -386,13 +388,42 @@ export const LogRow = React.memo(function LogRow({
                */
               <div
                 style={{
+                  display: 'flex',
+                  gap: 14,
                   marginTop: 8,
                   fontFamily: MONO,
                   fontSize: TYPE.gutter,
-                  color: entry.queued === 'unsent' ? CHAT.danger : CHAT.dim3
+                  color: entry.queued === 'unsent' ? CHAT.danger : CHAT.dim3,
+                  userSelect: 'none'
                 }}
               >
-                {entry.queued === 'unsent' ? '⊘ not sent' : '◷ queued'}
+                <span>{entry.queued === 'unsent' ? '⊘ not sent' : '◷ queued'}</span>
+                {/* The other answer to a message you wrote too early: not
+                    "after this turn" but "now, into it". A command cannot go
+                    in mid-turn, so it is not offered one (see
+                    ChatService.mayInterject). */}
+                {entry.queued === 'waiting' && !entry.md.trimStart().startsWith('/') && (
+                  <span
+                    onClick={() => handlers.onSendNow(entry.id)}
+                    data-click=""
+                    title="Write it into the running turn: the agent reads it at its next step"
+                    style={{ color: CHAT.you, cursor: 'pointer' }}
+                  >
+                    ↪ send now
+                  </span>
+                )}
+              </div>
+            )}
+            {entry.interjected && (
+              /*
+               * Said while the agent was working, into the turn rather than after
+               * it. `sent` until the turn's settle finds the line in the
+               * transcript, because nothing on the stream says when the agent
+               * read it; `read` is where it landed in the turn, and stays, so
+               * scrolling back shows why the answer changed course there.
+               */
+              <div style={{ marginTop: 8, fontFamily: MONO, fontSize: TYPE.gutter, color: CHAT.dim3 }}>
+                {entry.interjected === 'sent' ? '↪ sent into this turn' : '↪ interjected'}
               </div>
             )}
           </Line>

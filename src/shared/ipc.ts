@@ -28,6 +28,9 @@ export const CH = {
   // global to the app and outlives every session, so it is written straight to
   // config.json and read back at launch.
   setChatZoom: 'config:set-chat-zoom',
+  // What Enter does while a chat's turn runs (Config.chatBusySend). The same
+  // kind of setting as the zoom, for the same reasons.
+  setChatBusySend: 'config:set-chat-busy-send',
   reorderProjects: 'project:reorder',
   // A drag inside one project: the new order, and which folder (if any) the
   // dragged session now sits in. One channel for both, because dropping a
@@ -92,6 +95,8 @@ export const CH = {
   // asking it. See the ChatEvent doc comment.
   chatOpen: 'chat:open',
   chatSend: 'chat:send',
+  // A queued message written into the running turn instead (ChatService.sendQueuedNow).
+  chatSendQueuedNow: 'chat:send-queued-now',
   chatInterrupt: 'chat:interrupt',
   // A background command's output (the end of the file the CLI writes it to),
   // and the CLI's own `stop_task` for one. Asked for by the shell panel only

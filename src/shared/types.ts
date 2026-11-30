@@ -311,6 +311,12 @@ export interface Config {
    */
   chatZoom?: number
   /**
+   * What Enter and the send button do while a chat's turn is running, shared
+   * by every chat. Ctrl+Enter does the other one. Absent means `queue`, which
+   * is what the composer did before there was a choice.
+   */
+  chatBusySend?: ChatSendMode
+  /**
    * Conversations owed a delete: bare Claude conversation uuids, enqueued in the
    * *same* atomic mutate that removes the session or project that owned them.
    *
@@ -849,6 +855,16 @@ export type ChatEntry =
       chips?: ChatChip[]
       queued?: 'waiting' | 'unsent'
       /**
+       * A message written into a turn that was **already running** rather than
+       * opening one of its own (ChatService.interject). `sent` is main's
+       * optimistic row: in the pipe, and the CLI takes it in at the agent's next
+       * step, which nothing on the stream reports. `read` is the transcript's
+       * `queued_command` attachment, which is the proof the turn took it.
+       * Neither is a revert target: the CLI rewinds to messages that open a
+       * turn, and this one never did.
+       */
+      interjected?: 'sent' | 'read'
+      /**
        * Set on a `you`-role row that another chat wrote, not you: a message it
        * sent this one. Such a row keeps the
        * `you` role because it opens a turn exactly as a typed message does, and
@@ -1302,6 +1318,14 @@ export type ChatEvent =
  * is a path chip and `containerPath` holds the **Windows path** — the name is
  * "the path the CLI reads it at", which on the host is the path it has.
  */
+/**
+ * What a message typed while a turn is running does: `queue` holds it for a
+ * turn of its own once this one ends, `interject` writes it into the running
+ * turn, where the agent reads it at its next step. With nothing running both
+ * are a plain send.
+ */
+export type ChatSendMode = 'queue' | 'interject'
+
 export type ChatAttachment =
   | { kind: 'path'; name: string; containerPath: string }
   | { kind: 'image'; name: string; mediaType: string; data: string }
