@@ -24,7 +24,7 @@ import {
 } from '../../state/store'
 import { outputFileFrom } from '../../outputPaths'
 import { CHAT, CHAT_EDGE as EDGE, CHAT_TEXT as TYPE, MONO, ctxColor } from '../../theme'
-import { Elapsed, formatElapsed } from '../Elapsed'
+import { formatElapsed } from '../Elapsed'
 import { HeldElsewhere } from '../HeldElsewhere'
 import {
   Check,
