@@ -601,7 +601,9 @@ the reasoning.
   failure notice when a chat closes or is stopped. **Do not bring back the pushed reply**: it
   passed back "I'll continue when the build finishes" as the answer and turned every send into
   a request the sender sat waiting on. A turn another chat's message opened flags you like any
-  other, since nobody else will look at it.
+  other, since nobody else will look at it, **unless the chat itself was created by another
+  chat** (`createdBy`): those never flag you at all, no "!", no "?", no taskbar count or flash
+  (`notifyAgentAttention`), by the user's decision.
 - **"Asks you" is a fact, never read off the prose.** `ask_user` is a non-blocking tool that only
   marks the turn (`Live.asking`); the next idle carries `asks` and flags "?" even when it would
   otherwise be quiet, because a question beats waiting. A question in plain prose gets no flag of

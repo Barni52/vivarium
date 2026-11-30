@@ -1470,6 +1470,10 @@ export const useStore = create<AppState>((set, get) => ({
     const proj = get().config.projects.find((p) => p.sessions.some((x) => x.id === sessionId))
     const sess = proj?.sessions.find((x) => x.id === sessionId)
     if (sess?.type !== 'agent' && sess?.type !== 'chat') return
+    // A chat another chat's agent created is that chat's worker, by the user's
+    // decision never a flag of yours: no "!" or "?", no taskbar count, no flash.
+    // A live wait still draws its "?" on the row, off `activity`, not off this.
+    if (sess.createdBy) return
     const focused = document.hasFocus()
     // Already watching this session in a focused window → nothing to flag.
     if (focused && get().selectedSessionId === sessionId) return
