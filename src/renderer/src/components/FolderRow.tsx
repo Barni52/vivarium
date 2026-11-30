@@ -12,10 +12,11 @@ import { OpenQuestionCount } from './OpenQuestionCount'
 /**
  * A folder inside a project, and the sessions in it.
  *
- * The geometry is a tree's: the chevron sits in the column the loose sessions'
- * glyphs use, the folder glyph one step in, and the rail under the chevron puts
- * the sessions' glyphs straight under the folder's. Changing the 10 of padding,
- * the 14 of chevron or the 17 of rail margin moves one of those off the others.
+ * The folder is a sibling of the loose sessions, so its glyph and name sit in
+ * their columns (the same 10 of padding and 8 of gap as SessionRow), and the
+ * chevron trails the name rather than leading the row: leading, it pushed the
+ * glyph one step in, level with the folder's own sessions. The rail under the
+ * glyph (18 in, the glyph's centre) puts those sessions one step in from it.
  */
 export function FolderRow({
   project,
@@ -177,7 +178,7 @@ export function FolderRow({
         style={{
           display: 'flex',
           alignItems: 'center',
-          gap: 4,
+          gap: 8,
           height: 30,
           padding: '0 8px 0 10px',
           cursor: 'pointer',
@@ -194,26 +195,11 @@ export function FolderRow({
         }}
       >
         <span
-          style={{
-            width: 14,
-            flex: 'none',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            color: 'var(--dim)',
-            transform: `rotate(${folded ? 0 : 90}deg)`,
-            transition: 'transform .12s'
-          }}
-        >
-          <Chevron size={12} />
-        </span>
-        <span
           title={describeCreator(creatorName)}
           style={{
             position: 'relative',
             width: 16,
             flex: 'none',
-            marginRight: 4,
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'center',
@@ -254,20 +240,35 @@ export function FolderRow({
             }}
           />
         ) : (
-          <span
-            style={{
-              flex: 1,
-              minWidth: 0,
-              fontSize: 12.5,
-              fontWeight: 600,
-              color: 'var(--fg)',
-              overflow: 'hidden',
-              textOverflow: 'ellipsis',
-              whiteSpace: 'nowrap'
-            }}
-          >
-            {folder.name}
-          </span>
+          <div style={{ flex: 1, minWidth: 0, display: 'flex', alignItems: 'center', gap: 4 }}>
+            <span
+              style={{
+                minWidth: 0,
+                fontSize: 12.5,
+                fontWeight: 600,
+                color: 'var(--fg)',
+                overflow: 'hidden',
+                textOverflow: 'ellipsis',
+                whiteSpace: 'nowrap'
+              }}
+            >
+              {folder.name}
+            </span>
+            <span
+              style={{
+                width: 14,
+                flex: 'none',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                color: 'var(--dim)',
+                transform: `rotate(${folded ? 0 : 90}deg)`,
+                transition: 'transform .12s'
+              }}
+            >
+              <Chevron size={12} />
+            </span>
+          </div>
         )}
 
         {hover && !editing && (
@@ -343,7 +344,7 @@ export function FolderRow({
       </div>
 
       {!folded && (
-        <div style={{ marginLeft: 17, borderLeft: '1px solid var(--border)' }}>
+        <div style={{ marginLeft: 18, borderLeft: '1px solid var(--border)' }}>
           {sessions.map((s) => (
             <SessionRow key={s.id} project={project} session={s} />
           ))}
