@@ -21,7 +21,7 @@ import type { McpAttachments } from './mcpServers'
 
 // Chat-to-chat orchestration: an MCP server inside main that every chat is
 // handed at spawn, so one chat can list, create, message, read, stop and
-// delete the others — a coding agent driving a testing agent in another
+// delete the others (one at a time, or a whole folder of them) — a coding agent driving a testing agent in another
 // project is the case it exists for — and attach further MCP servers to itself
 // or to another chat (main/mcpServers.ts).
 //
@@ -98,6 +98,8 @@ export interface OrchestrationDeps {
   createFolder(projectId: string, name: string, createdBy: string): Promise<SessionFolder | null>
   /** the UI's delete, cascade and all, and push the new config to the renderer */
   removeChat(projectId: string, sessionId: string): Promise<void>
+  /** the UI's folder delete, every session in it included, and push the new config */
+  removeFolder(projectId: string, folderId: string): Promise<void>
   /** MCP servers agents attach to chats (main/mcpServers.ts) */
   mcp: McpAttachments
 }
@@ -339,6 +341,20 @@ const TOOLS = [
     description:
       'Delete a chat and its whole conversation history. This cannot be undone. Your own chat cannot be deleted.',
     inputSchema: { type: 'object', properties: { chat: CHAT_ID }, required: ['chat'] }
+  },
+  {
+    name: 'delete_folder',
+    description:
+      'Delete a folder and every chat in it, each with its whole conversation history. This cannot be ' +
+      'undone. Refused when your own chat is in it, or when it holds terminal sessions the user made, ' +
+      'which list_chats does not show.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        folder: { type: 'string', description: 'The folder id, as list_chats reports it.' }
+      },
+      required: ['folder']
+    }
   }
 ]
 
@@ -513,6 +529,8 @@ export class OrchestrationServer {
         return this.stopChat(args)
       case 'delete_chat':
         return this.deleteChat(args, caller)
+      case 'delete_folder':
+        return this.deleteFolder(args, caller)
       case 'write_branch_diff':
         return this.writeDiff(args, caller)
       case 'commit_changes':
@@ -680,6 +698,40 @@ export class OrchestrationServer {
     if (found.session.id === caller) return failure('Your own chat cannot be deleted.')
     await this.deps.removeChat(found.project.id, found.session.id)
     return { text: `Deleted chat "${found.session.name}" (${found.session.id}).` }
+  }
+
+  /**
+   * The sidebar's folder delete, for an agent: the folder and everything in it,
+   * conversations included, through the same cascade. Two refusals on top of
+   * delete_chat's. The caller's own chat, for the same reason delete_chat
+   * refuses it. And any session that is not a chat — a terminal agent or a
+   * shell can only have been put there by the user, list_chats never shows it,
+   * and an agent must not delete what it cannot see; clearing that folder stays
+   * the user's.
+   */
+  private async deleteFolder(args: ToolArgs, caller: string): Promise<ToolResult> {
+    const folderId = readString(args.folder).trim()
+    const project = this.deps
+      .readConfig()
+      .projects.find((p) => p.folders?.some((f) => f.id === folderId))
+    const folder = project?.folders?.find((f) => f.id === folderId)
+    if (!project || !folder) return failure(`No folder with id ${folderId}. list_chats lists them.`)
+    const inside = project.sessions.filter((s) => s.folderId === folderId)
+    if (inside.some((s) => s.id === caller)) {
+      return failure(`Your own chat is in folder "${folder.name}", so it cannot be deleted.`)
+    }
+    const others = inside.filter((s) => s.type !== 'chat')
+    if (others.length > 0) {
+      return failure(
+        `Folder "${folder.name}" also holds ${others.length} terminal session(s) the user made; ` +
+          'the user has to delete it.'
+      )
+    }
+    await this.deps.removeFolder(project.id, folder.id)
+    const chats = inside.length === 1 ? '1 chat' : `${inside.length} chats`
+    return {
+      text: `Deleted folder "${folder.name}" (${folder.id}) in project ${project.name}, and ${chats} in it.`
+    }
   }
 
   /**

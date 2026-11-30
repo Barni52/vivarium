@@ -51,7 +51,7 @@ electron-vite, three build targets, aliases `@shared` / `@renderer`.
   no shell, and its conversations in `~/.claude/projects` — found, read, searched, deleted.
 - `orchestration.ts` — `OrchestrationServer`: an MCP server over plain `node:http` that every chat
   gets through `--mcp-config`, so chats can list, create, message, read, stop and delete each
-  other, file the chats they create in sidebar folders (`create_folder`), and put a question to
+  other, file the chats they create in sidebar folders (`create_folder`, `delete_folder`), and put a question to
   you (`ask_user`). Listens on 127.0.0.1 and the WSL gateway address, never 0.0.0.0, on 47821 plus the
   instance's slot; a per-spawn token is the caller's identity, which is why instances cannot share
   a port. What it changes in config goes through the same functions as the UI's
@@ -653,7 +653,10 @@ the reasoning.
 - **What an agent creates is stamped with the calling chat** (`createdBy`), and `list_chats`
   reports it with each chat's folder, so an orchestrator can find its own children after a
   restart. `create_chat` refuses a `folder` that is not in that project rather than filing the
-  chat loose behind the agent's back. There is no `delete_folder`: clearing up is the user's.
+  chat loose behind the agent's back. `delete_folder` is the sidebar's folder delete (the same
+  `removeFolder` cascade, conversations included), refused when the caller's own chat is inside or
+  when the folder holds any non-chat session: those are the user's, and `list_chats` never shows
+  an agent what it would be deleting.
 - **A chat can now be opened by main as well as the renderer**, so `ChatService.open` joins an
   open already in progress (`opening`) instead of racing it to a second process.
 

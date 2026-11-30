@@ -234,6 +234,9 @@ export function registerIpc(win: BrowserWindow, store: ConfigStore): void {
     removeChat: async (projectId, sessionId) => {
       emit(CH.configPushed, await removeSession(projectId, sessionId))
     },
+    removeFolder: async (projectId, folderId) => {
+      emit(CH.configPushed, await removeFolder(projectId, folderId))
+    },
     mcp
   })
   chat.setMcpConfig((project, session) => orchestration.prepareConfig(project, session))
@@ -692,31 +695,34 @@ export function registerIpc(win: BrowserWindow, store: ConfigStore): void {
    * Delete a folder and every session in it — the user's decision: a folder is
    * how a finished orchestration run gets cleared in one go. The same cascade as
    * one session's delete, conversations included, done in one mutate so the
-   * sessions and their transcript debt leave config.json together.
+   * sessions and their transcript debt leave config.json together. The UI's
+   * delete, and an agent's `delete_folder`: one cascade for both.
    */
+  async function removeFolder(projectId: string, folderId: string): Promise<Config> {
+    const project = store.getProject(projectId)
+    const inside = (project?.sessions ?? []).filter((s) => s.folderId === folderId)
+    for (const s of inside) {
+      pty.kill(s.id)
+      chat.close(s.id)
+    }
+    const owed = inside.flatMap((s) => conversationIds(project, s.id))
+    const ids = new Set(inside.map((s) => s.id))
+    const cfg = await store.mutate((cfg) => {
+      const p = cfg.projects.find((x) => x.id === projectId)
+      if (p) {
+        p.sessions = p.sessions.filter((s) => !ids.has(s.id))
+        p.folders = p.folders?.filter((f) => f.id !== folderId)
+      }
+      owe(cfg, project, owed)
+      return cfg
+    })
+    drainAllTranscriptDeletes()
+    return cfg
+  }
+
   ipcMain.handle(
     CH.removeFolder,
-    async (_e, projectId: string, folderId: string): Promise<Config> => {
-      const project = store.getProject(projectId)
-      const inside = (project?.sessions ?? []).filter((s) => s.folderId === folderId)
-      for (const s of inside) {
-        pty.kill(s.id)
-        chat.close(s.id)
-      }
-      const owed = inside.flatMap((s) => conversationIds(project, s.id))
-      const ids = new Set(inside.map((s) => s.id))
-      const cfg = await store.mutate((cfg) => {
-        const p = cfg.projects.find((x) => x.id === projectId)
-        if (p) {
-          p.sessions = p.sessions.filter((s) => !ids.has(s.id))
-          p.folders = p.folders?.filter((f) => f.id !== folderId)
-        }
-        owe(cfg, project, owed)
-        return cfg
-      })
-      drainAllTranscriptDeletes()
-      return cfg
-    }
+    (_e, projectId: string, folderId: string): Promise<Config> => removeFolder(projectId, folderId)
   )
 
   ipcMain.handle(
