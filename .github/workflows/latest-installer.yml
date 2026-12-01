@@ -1,0 +1,62 @@
+name: Latest Installer
+
+# Every push to main rebuilds the Windows installer and puts it on one rolling GitHub Release
+# tagged `latest`, so the newest build always sits at the same URL:
+#   https://github.com/Barni52/Vivarium/releases/download/latest/Vivarium-latest-setup.exe
+# The versioned releases (v0.21.0 and on) stay hand-made; this never touches them.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch: {}
+
+permissions:
+  contents: write
+
+# A newer push makes the build in flight worthless, so it is cancelled rather than queued.
+concurrency:
+  group: latest-installer
+  cancel-in-progress: true
+
+jobs:
+  build:
+    # NSIS needs Windows; from Linux electron-builder would need Wine. node-pty ships a win32-x64
+    # N-API prebuild and electron-builder.yml has npmRebuild: false, so nothing is compiled here.
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - run: npm ci
+
+      - run: npm run compile
+
+      # The fixed file name is what keeps the download URL stable across version bumps. It is
+      # given as a literal, not ${ext}, because this step runs in PowerShell, which would expand
+      # ${ext} to nothing. --publish never keeps electron-builder from publishing on its own.
+      - run: npx electron-builder --win --publish never --config.win.artifactName=Vivarium-latest-setup.exe
+
+      # The release is a prerelease so GitHub keeps the "Latest" badge on the newest versioned
+      # release. The tag is moved by force to the commit just built; a release's tag is the only
+      # thing that says which commit its installer came from.
+      - name: Publish to the latest release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(node -p "require('./package.json').version")
+          notes="Vivarium ${version}, built from main at ${GITHUB_SHA::7}."
+          git tag -f latest "$GITHUB_SHA"
+          git push -f origin refs/tags/latest
+          if gh release view latest > /dev/null 2>&1; then
+            gh release upload latest dist/Vivarium-latest-setup.exe --clobber
+            gh release edit latest --title "Vivarium latest" --notes "$notes"
+          else
+            gh release create latest dist/Vivarium-latest-setup.exe --title "Vivarium latest" --notes "$notes" --prerelease
+          fi
