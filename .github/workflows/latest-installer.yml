@@ -1,18 +1,17 @@
 name: Latest Installer
 
-# Every push to main rebuilds the Windows installer and puts it on one rolling GitHub Release
-# tagged `latest`, so the newest build always sits at the same URL:
+# Run by hand from the Actions tab ("Run workflow"), never on push. It builds the Windows installer
+# and puts it on one rolling GitHub Release tagged `latest`, so the newest build always sits at the
+# same URL:
 #   https://github.com/Barni52/Vivarium/releases/download/latest/Vivarium-latest-setup.exe
 # The versioned releases (v0.21.0 and on) stay hand-made; this never touches them.
 on:
-  push:
-    branches: [main]
   workflow_dispatch: {}
 
 permissions:
   contents: write
 
-# A newer push makes the build in flight worthless, so it is cancelled rather than queued.
+# A newer run makes the build in flight worthless, so it is cancelled rather than queued.
 concurrency:
   group: latest-installer
   cancel-in-progress: true
@@ -51,7 +50,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           version=$(node -p "require('./package.json').version")
-          notes="Vivarium ${version}, built from main at ${GITHUB_SHA::7}."
+          notes="Vivarium ${version}, built from ${GITHUB_REF_NAME} at ${GITHUB_SHA::7}."
           git tag -f latest "$GITHUB_SHA"
           git push -f origin refs/tags/latest
           if gh release view latest > /dev/null 2>&1; then
