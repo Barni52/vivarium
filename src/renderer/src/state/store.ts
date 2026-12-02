@@ -1648,9 +1648,30 @@ export const useStore = create<AppState>((set, get) => ({
         // `total` is taken, not maxed: it is the only number here that can go
         // down, and `load earlier` reads it to decide whether an "earlier" exists
         // at all.
-        patch((c) =>
-          withBackground(withQuestions({ ...c, entries: e.entries, total: e.total, blocking: null }))
-        )
+        //
+        // The bands lose every finished row at the same time. They list what the
+        // turn of your newest message launched, and a revert takes that message
+        // away, so the newest one left is an older message whose agents already
+        // left the band when you sent the next one; without this they come back
+        // for a second round. A row that was running before the revert is kept
+        // even though the re-read now calls it finished: the read cannot see an
+        // agent still alive in this process (`finishHistory`), and its own
+        // notification will end the row when it lands.
+        patch((c) => {
+          const wasRunning = new Set<string>()
+          for (const x of c.entries) {
+            if ((x.kind === 'task' || x.kind === 'shell') && x.running) wasRunning.add(x.toolUseId)
+          }
+          const bandHidden = { ...c.bandHidden }
+          for (const x of e.entries) {
+            if ((x.kind === 'task' || x.kind === 'shell') && !x.running && !wasRunning.has(x.toolUseId)) {
+              bandHidden[x.toolUseId] = true
+            }
+          }
+          return withBackground(
+            withQuestions({ ...c, entries: e.entries, total: e.total, blocking: null, bandHidden })
+          )
+        })
         break
       case 'error':
         patch((c) => ({ ...c, error: e.error }))

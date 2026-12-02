@@ -681,8 +681,9 @@ the reasoning.
   it was the same device on three kinds of row. Above
   the composer the **agents band** lists everything running plus whatever the latest turn
   launched, so finished ones leave when you send the next message and a background agent stays
-  for as long as it runs. Clicking either opens the **agent panel** in the outline's slot:
-  outcome, asked, reported, then the steps as ordinary `LogRow`s, with a nested agent opening
+  for as long as it runs. A revert hides every finished row (the store's `rewound`), or the agents
+  of the newest message left would come back for a second round. Clicking either opens the
+  **agent panel** in the outline's slot: outcome, asked, reported, then the steps as ordinary `LogRow`s, with a nested agent opening
   one level down behind a breadcrumb. The sub-log used to pour into the log under its card,
   which moved the conversation by every step the agent took; do not bring that back. The live
   `↳` step and tool count are read off the `task` buffer the store already holds — no IPC.
