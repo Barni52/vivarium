@@ -294,6 +294,22 @@ const TOOLS = [
     inputSchema: { type: 'object', properties: { chat: TARGET_CHAT } }
   },
   {
+    name: 'get_branch',
+    description:
+      "Tell which git branch a project's checkout is on, read from the repository at the project folder " +
+      'on the host, which a container chat cannot see. A detached HEAD is reported as its short commit ' +
+      'hash. The answer is the name commit_changes expects as branch.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        project: {
+          type: 'string',
+          description: "The project id, as list_chats reports it. Defaults to your own chat's project."
+        }
+      }
+    }
+  },
+  {
     name: 'write_branch_diff',
     description:
       "Write the diff of a project's current git branch against a base into the shared output folder, " +
@@ -531,6 +547,8 @@ export class OrchestrationServer {
         return this.deleteChat(args, caller)
       case 'delete_folder':
         return this.deleteFolder(args, caller)
+      case 'get_branch':
+        return this.getBranch(args, caller)
       case 'write_branch_diff':
         return this.writeDiff(args, caller)
       case 'commit_changes':
@@ -732,6 +750,19 @@ export class OrchestrationServer {
     return {
       text: `Deleted folder "${folder.name}" (${folder.id}) in project ${project.name}, and ${chats} in it.`
     }
+  }
+
+  private getBranch(args: ToolArgs, caller: string): ToolResult {
+    const config = this.deps.readConfig()
+    const callerProject = config.projects.find((p) => p.sessions.some((s) => s.id === caller))
+    const projectId = readString(args.project) || callerProject?.id || ''
+    const project = config.projects.find((p) => p.id === projectId)
+    if (!project) return failure(`No project with id ${projectId}. list_chats lists them.`)
+    const branch = gitBranch(project.basePath)
+    if (!branch) {
+      return failure(`Project ${project.name} is not on a git branch (no repository at its folder).`)
+    }
+    return { text: `Project ${project.name} is on branch ${branch}.` }
   }
 
   /**

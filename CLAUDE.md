@@ -36,7 +36,8 @@ electron-vite, three build targets, aliases `@shared` / `@renderer`.
   `SessionLeases` keeps each conversation in one instance.
 - `git.ts` — branch detection (reads `.git/HEAD` directly) + "Write branch diff", which writes
   `<output>/<branch>/changes.txt` (the branch with `/` made `-`) so a branch's diff and its
-  review sit together. Agents run the same writer through the `write_branch_diff` tool. The base
+  review sit together. Agents run the same writer through the `write_branch_diff` tool, and read
+  the branch itself through `get_branch` (the `.git` a container chat cannot see). The base
   is per project (`resolveDiffBase`: `Project.diffBase`, then `origin/HEAD`, then the old global
   `Config.diffBase`, then `origin/master`) unless an agent names one for that one diff, and
   `isDiffBase` (`@shared/projects`) guards it, because git reads an argument starting with `-` as
