@@ -693,6 +693,8 @@ export interface AppState {
   // chat sessions
   handleChatEvent: (e: ChatEvent) => void
   openChat: (projectId: string, sessionId: string, retry?: boolean) => Promise<void>
+  /** a container just came up: open each of its chats whose process is gone */
+  reopenClosedChats: (projectId: string) => void
   closeChat: (sessionId: string) => void
   /** false when the process is gone — the composer puts the draft back rather than eating it */
   sendChat: (
@@ -1743,6 +1745,28 @@ export const useStore = create<AppState>((set, get) => ({
         live: { ...s.live, [sessionId]: true }
       }
     })
+  },
+
+  // ChatView opens its chat when `running` turns true, and that is all it
+  // watches. A recreate (a mount or image change) or a restart kills every
+  // chat's `docker exec` and starts the container again, often between two 3s
+  // polls, so `running` never reads false, the effect never re-runs, and the
+  // chat sat at "Connecting…" with no process behind it until the container was
+  // stopped and started by hand. Main's own report that the container is up is
+  // the moment the eager open means, so it opens here too. Only chats that are
+  // shut and not already opening: on a plain start the effect gets there as well,
+  // and `openChat` drops the second call while the first is in flight. Not a
+  // retry of a crashed CLI, which stays manual: this fires on a container start,
+  // never on an exit.
+  reopenClosedChats: (projectId) => {
+    const st = get()
+    const project = st.config.projects.find((p) => p.id === projectId)
+    if (!project) return
+    for (const session of project.sessions) {
+      const chat = st.chats[session.id]
+      if (session.type !== 'chat' || !chat || chat.open || chat.opening) continue
+      void st.openChat(projectId, session.id)
+    }
   },
 
   closeChat: (sessionId) => {

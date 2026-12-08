@@ -27,6 +27,7 @@ export function App(): React.ReactElement {
   const refreshOutputTree = useStore((s) => s.refreshOutputTree)
   const handleAgentActivity = useStore((s) => s.handleAgentActivity)
   const handleChatEvent = useStore((s) => s.handleChatEvent)
+  const reopenClosedChats = useStore((s) => s.reopenClosedChats)
   const adoptConfig = useStore((s) => s.adoptConfig)
   const setElsewhere = useStore((s) => s.setElsewhere)
   const acknowledgeSelected = useStore((s) => s.acknowledgeSelected)
@@ -103,8 +104,9 @@ export function App(): React.ReactElement {
     // behind our back — re-read it, debounced so a burst of starts costs one
     // sweep. The npm side is cached in main, so this is cheap.
     let claudeDebounce: ReturnType<typeof setTimeout> | null = null
-    const off = window.vivarium.onContainerStateChanged(() => {
+    const off = window.vivarium.onContainerStateChanged((e) => {
       refreshStates()
+      if (e.running) reopenClosedChats(e.projectId)
       if (claudeDebounce) clearTimeout(claudeDebounce)
       claudeDebounce = setTimeout(() => refreshClaude(), 2000)
     })
@@ -151,6 +153,7 @@ export function App(): React.ReactElement {
     refreshClaude,
     handleAgentActivity,
     handleChatEvent,
+    reopenClosedChats,
     adoptConfig,
     acknowledgeSelected,
     requestQuit
