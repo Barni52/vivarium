@@ -10,7 +10,7 @@ import { AiTag, describeCreator, useCreatorName } from './AiTag'
 import { AwaitingMark, OpenQuestionCount } from './OpenQuestionCount'
 
 // Turn duration next to an agent's indicator. Deliberately visible text, not a
-// tooltip: both indicators only render while the row is NOT hovered (the hover
+// tooltip: both indicators only show while the row is NOT hovered (the hover
 // controls take their place), so a title on them could never be read.
 const durationStyle: React.CSSProperties = {
   flex: 'none',
@@ -338,113 +338,121 @@ export function SessionRow({ project, session }: { project: Project; session: Se
         </span>
       )}
 
-      {hover && !editing && (
-        <div style={{ display: 'flex', alignItems: 'center', gap: 1 }}>
-          <RowBtn
-            title="Rename"
-            onClick={(e) => {
-              e.stopPropagation()
-              startRename(session.id, session.name)
-            }}
-          >
-            <Pencil />
-          </RowBtn>
-          <RowBtn
-            title="Kill session"
-            danger
-            onClick={(e) => {
-              e.stopPropagation()
-              requestKill(project.id, session.id, session.name)
-            }}
-          >
-            <Close />
-          </RowBtn>
-        </div>
-      )}
-
-      {/* The model, quiet and in front of every status slot, so the name is what
-          gives way when the sidebar is narrow. Hidden on hover with the status,
-          because the rename and kill buttons take that room. */}
-      {!hover && !editing && model && (
-        <span
-          title={`Model: ${model}`}
-          style={{
-            flex: 'none',
-            fontFamily: MONO,
-            fontSize: 11,
-            color: 'var(--dim)',
-            whiteSpace: 'nowrap'
+      {/* Both groups stay mounted and only `display` swaps them, on purpose. Entering
+          the row over the status slot used to unmount the very span under the
+          cursor; Chromium keeps reporting boundary events against that detached
+          node, React sees the next row's `mouseover` arrive "from outside the
+          window", and this row never got its `mouseleave` — a hover that stayed lit,
+          one more row each time it happened. A hidden node is still in the document,
+          so its `mouseout` reaches React and the leave fires. Do not go back to
+          conditional rendering here. */}
+      <div style={{ display: hover && !editing ? 'flex' : 'none', alignItems: 'center', gap: 1 }}>
+        <RowBtn
+          title="Rename"
+          onClick={(e) => {
+            e.stopPropagation()
+            startRename(session.id, session.name)
           }}
         >
-          {modelName(model).toLowerCase()}
-        </span>
-      )}
-
-      {/* Its own slot, left of the status, so it sits beside working dots or the
-          →N instead of taking their place. Not beside a filled "?": that is the
-          same question, flagged and not yet seen. */}
-      {!hover && !editing && questions > 0 && badge?.glyph !== '?' && (
-        <OpenQuestionCount
-          count={questions}
-          title={`${questions} open ${questions === 1 ? 'question' : 'questions'} — answered when you reply in this chat`}
-        />
-      )}
-
-      {/* Next to a "!", how stale the flag is — one you left sitting for an hour
-          means something different from one raised ten seconds ago. Next to a
-          working or waiting agent, this turn's duration. */}
-      {!hover && !editing && isAgent && since && (badge || working) && (
-        <Elapsed since={since} until={until} style={durationStyle} />
-      )}
-
-      {!hover && !editing && badge && (
-        /* "?" in the agent accent = blocked on the user (urgent — the whole turn
-           waits); red "!" = turn finished */
-        <span
-          title={badge.title}
-          style={{
-            width: 16,
-            height: 16,
-            flex: 'none',
-            marginRight: 1,
-            borderRadius: '50%',
-            background: badge.color,
-            color: badge.ink,
-            fontSize: 11.5,
-            fontWeight: 700,
-            lineHeight: 1,
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center'
+          <Pencil />
+        </RowBtn>
+        <RowBtn
+          title="Kill session"
+          danger
+          onClick={(e) => {
+            e.stopPropagation()
+            requestKill(project.id, session.id, session.name)
           }}
         >
-          {badge.glyph}
-        </span>
-      )}
+          <Close />
+        </RowBtn>
+      </div>
 
-      {!hover && !editing && isAgent && !badge && working && (
-        <ThinkingDots color={accent} title="Agent working" style={{ marginRight: 2 }} />
-      )}
+      <span style={{ display: hover || editing ? 'none' : 'contents' }}>
+        {/* The model, quiet and in front of every status slot, so the name is what
+            gives way when the sidebar is narrow. Hidden on hover with the status,
+            because the rename and kill buttons take that room. */}
+        {model && (
+          <span
+            title={`Model: ${model}`}
+            style={{
+              flex: 'none',
+              fontFamily: MONO,
+              fontSize: 11,
+              color: 'var(--dim)',
+              whiteSpace: 'nowrap'
+            }}
+          >
+            {modelName(model).toLowerCase()}
+          </span>
+        )}
 
-      {/* Done for now, but not done: its own background agents and commands
-          are still running, and their ends will start it again. Nothing for you. */}
-      {!hover && !editing && isAgent && !badge && !working && background > 0 && (
-        <AwaitingMark background={background} />
-      )}
+        {/* Its own slot, left of the status, so it sits beside working dots or the
+            →N instead of taking their place. Not beside a filled "?": that is the
+            same question, flagged and not yet seen. */}
+        {questions > 0 && badge?.glyph !== '?' && (
+          <OpenQuestionCount
+            count={questions}
+            title={`${questions} open ${questions === 1 ? 'question' : 'questions'} — answered when you reply in this chat`}
+          />
+        )}
 
-      {!hover && !editing && isAgent && !badge && !working && background === 0 && (
-        <span
-          title={dotTitle}
-          style={{
-            width: 7,
-            height: 7,
-            flex: 'none',
-            marginRight: 2,
-            borderRadius: '50%',
-            border: `1.5px solid ${dotBorder}`
-          }}
-        />
-      )}
+        {/* Next to a "!", how stale the flag is — one you left sitting for an hour
+            means something different from one raised ten seconds ago. Next to a
+            working or waiting agent, this turn's duration. */}
+        {isAgent && since && (badge || working) && (
+          <Elapsed since={since} until={until} style={durationStyle} />
+        )}
+
+        {badge && (
+          /* "?" in the agent accent = blocked on the user (urgent — the whole turn
+             waits); red "!" = turn finished */
+          <span
+            title={badge.title}
+            style={{
+              width: 16,
+              height: 16,
+              flex: 'none',
+              marginRight: 1,
+              borderRadius: '50%',
+              background: badge.color,
+              color: badge.ink,
+              fontSize: 11.5,
+              fontWeight: 700,
+              lineHeight: 1,
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center'
+            }}
+          >
+            {badge.glyph}
+          </span>
+        )}
+
+        {isAgent && !badge && working && (
+          <ThinkingDots color={accent} title="Agent working" style={{ marginRight: 2 }} />
+        )}
+
+        {/* Done for now, but not done: its own background agents and commands
+            are still running, and their ends will start it again. Nothing for you. */}
+        {isAgent && !badge && !working && background > 0 && (
+          <AwaitingMark background={background} />
+        )}
+
+        {isAgent && !badge && !working && background === 0 && (
+          <span
+            title={dotTitle}
+            style={{
+              width: 7,
+              height: 7,
+              flex: 'none',
+              marginRight: 2,
+              borderRadius: '50%',
+              border: `1.5px solid ${dotBorder}`
+            }}
+          />
+        )}
+      </span>
     </div>
   )
 }
