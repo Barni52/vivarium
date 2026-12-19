@@ -7,11 +7,6 @@ import { MONO } from '../../theme'
 
 // "Which conversation was that in."
 //
-// Every chat this app has ever had is still on the shared creds volume —
-// deletion is explicit and there is deliberately no sweep — so the archive only
-// grows, and until now nothing could ask it a question. Opening sessions one at
-// a time was the only way to find where something was said.
-//
 // The result is a *conversation*, not a line, and that is the whole design: this
 // says which chat, and the find bar inside that chat says where in it. So
 // picking a row selects the session and hands the term across (see
@@ -34,7 +29,7 @@ import { MONO } from '../../theme'
 // the session's *current*, unrelated conversation and arm a find term that cannot
 // match a line of it. The snippet is what such a row has to give, and it gives it.
 
-function Row({ hit }: { hit: TranscriptHit }): React.ReactElement {
+function Row({ hit, term }: { hit: TranscriptHit; term: string }): React.ReactElement {
   const openTranscriptHit = useStore((s) => s.openTranscriptHit)
   const [hover, setHover] = React.useState(false)
   // What `openTranscriptHit` will actually act on — it refuses the same two,
@@ -48,7 +43,7 @@ function Row({ hit }: { hit: TranscriptHit }): React.ReactElement {
     ? 'a claude-box conversation, or one whose session was deleted'
     : hit.archived
       ? 'an earlier conversation in this chat, retired by /clear — it can no longer be opened'
-      : 'this chat’s current conversation'
+      : 'Current conversation'
 
   return (
     <div
@@ -123,7 +118,12 @@ function Row({ hit }: { hit: TranscriptHit }): React.ReactElement {
               whiteSpace: 'nowrap'
             }}
           >
-            {hit.snippet}
+            {hit.snippet.split(term).map((part, i) => (
+              <React.Fragment key={i}>
+                {i > 0 && <mark style={{ background: 'var(--accent)', color: 'var(--accent-fg)' }}>{term}</mark>}
+                {part}
+              </React.Fragment>
+            ))}
           </div>
         )}
       </div>
@@ -147,6 +147,9 @@ function Row({ hit }: { hit: TranscriptHit }): React.ReactElement {
 
 export function TranscriptSearch(): React.ReactElement {
   const query = useStore((s) => s.transcriptQuery)
+  const hostOnly = useStore((s) => s.transcriptHostOnly)
+  const partial = useStore((s) => s.transcriptPartial)
+  const [currentOnly, setCurrentOnly] = React.useState(false)
   const hits = useStore((s) => s.transcriptHits)
   const searching = useStore((s) => s.transcriptSearching)
   const error = useStore((s) => s.transcriptError)
@@ -154,8 +157,8 @@ export function TranscriptSearch(): React.ReactElement {
   const run = useStore((s) => s.runTranscriptSearch)
   const close = useStore((s) => s.closeDialog)
 
-  const inVivarium = (hits ?? []).filter((h) => !h.foreign)
-  const foreign = (hits ?? []).filter((h) => h.foreign)
+  const inVivarium = (hits ?? []).filter((h) => !h.foreign && (!currentOnly || !h.archived))
+  const foreign = currentOnly ? [] : (hits ?? []).filter((h) => h.foreign)
   // The footer promises a jump, so it is spoken only when there is a row that can
   // actually make it — a search that found nothing but cleared conversations has
   // results worth reading and nowhere to go.
@@ -164,7 +167,22 @@ export function TranscriptSearch(): React.ReactElement {
   return (
     <Overlay onClose={close}>
       <Panel width={620}>
-        <div style={{ padding: '20px 24px 18px 24px', display: 'flex', flexDirection: 'column', gap: 12, minHeight: 0 }}>
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Search conversations"
+          onKeyDown={(e) => {
+            if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return
+            const rows = [...e.currentTarget.querySelectorAll<HTMLElement>('[role="button"]')]
+            if (!rows.length) return
+            e.preventDefault()
+            const i = rows.indexOf(e.target as HTMLElement)
+            if (e.key === 'ArrowDown') rows[(i + 1) % rows.length].focus()
+            else if (i === 0) e.currentTarget.querySelector('input')?.focus()
+            else rows[i < 0 ? rows.length - 1 : i - 1].focus()
+          }}
+          style={{ padding: '20px 24px 18px', display: 'flex', flexDirection: 'column', gap: 12, minHeight: 0, overflowY: 'auto' }}
+        >
           <div
             style={{
               fontSize: 11.5,
@@ -181,15 +199,14 @@ export function TranscriptSearch(): React.ReactElement {
           </div>
 
           <div style={{ fontSize: 12, color: 'var(--muted)', lineHeight: 1.55 }}>
-            Greps every conversation on the shared Claude volume — this project’s and every
-            other’s, including ones a <code style={{ fontFamily: MONO }}>/clear</code> retired.
-            Needs Docker running; it reads each transcript in full, so a large archive takes a
-            few seconds.
+            Match exact text, including case, across Vivarium host sessions
+            {hostOnly ? '' : ' and the shared Docker volume'}. Includes cleared conversations and subagents.
           </div>
 
-          <div style={{ display: 'flex', gap: 8 }}>
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 112px', gap: 8 }}>
             <input
               autoFocus
+              aria-label="Text to look for"
               value={query}
               spellCheck={false}
               placeholder="Text to look for"
@@ -212,11 +229,29 @@ export function TranscriptSearch(): React.ReactElement {
                 outline: 'none'
               }}
             />
-            <FooterButton primary disabled={!query.trim() || searching} onClick={() => void run()}>
+            <FooterButton primary height={32} disabled={!query.trim() || searching} onClick={() => void run()}>
               {searching ? 'Searching…' : 'Search'}
             </FooterButton>
           </div>
 
+          <div style={{ display: 'flex', alignItems: 'center', gap: 14, fontSize: 12, color: 'var(--muted)' }}>
+            <label>
+              <input type="checkbox" checked={hostOnly} onChange={(e) => setQuery(query, e.target.checked)} />
+              Host only
+            </label>
+            <label>
+              <input type="checkbox" checked={currentOnly} onChange={(e) => setCurrentOnly(e.target.checked)} />
+              Current only
+            </label>
+            {hits && <span role="status" style={{ marginLeft: 'auto' }}>
+              {inVivarium.length + foreign.length} of {hits.length} conversations
+            </span>}
+          </div>
+          {partial && (
+            <div role="status" style={{ color: 'var(--warn)', fontSize: 12 }}>
+              Docker search unavailable. Showing host results only.
+            </div>
+          )}
           {error && (
             <div style={{ fontSize: 12, color: 'var(--danger)' }}>
               {error === 'docker-missing'
@@ -241,7 +276,7 @@ export function TranscriptSearch(): React.ReactElement {
               }}
             >
               {inVivarium.map((h) => (
-                <Row key={h.uuid} hit={h} />
+                <Row key={h.uuid} hit={h} term={query.trim()} />
               ))}
               {foreign.length > 0 && (
                 <div
@@ -260,11 +295,11 @@ export function TranscriptSearch(): React.ReactElement {
                 </div>
               )}
               {foreign.map((h) => (
-                <Row key={h.uuid} hit={h} />
+                <Row key={h.uuid} hit={h} term={query.trim()} />
               ))}
-              {hits.length === 0 && (
+              {inVivarium.length + foreign.length === 0 && (
                 <div style={{ padding: '22px 12px', fontSize: 12.5, color: 'var(--dim)' }}>
-                  No conversation contains that.
+                  {hits.length ? 'Only cleared or outside conversations matched.' : 'No matches in the searched conversations.'}
                 </div>
               )}
             </div>
@@ -272,12 +307,12 @@ export function TranscriptSearch(): React.ReactElement {
 
           {hits !== null && openable.length > 0 && (
             <div style={{ fontSize: 11.5, color: 'var(--dim)' }}>
-              Pick one to open it with the find bar already on this term.
+              ↑ ↓ Choose a result · Enter to find in loaded chat history or terminal scrollback
             </div>
           )}
 
-          <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 4 }}>
-            <FooterButton onClick={close}>Close</FooterButton>
+          <div style={{ display: 'flex', width: 90, alignSelf: 'flex-end', marginTop: 4 }}>
+            <FooterButton height={32} onClick={close}>Close</FooterButton>
           </div>
         </div>
       </Panel>

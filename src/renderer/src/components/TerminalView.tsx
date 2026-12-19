@@ -249,7 +249,9 @@ export function TerminalView({
     })
     const fit = new FitAddon()
     term.loadAddon(fit)
-    term.open(hostRef.current!)
+    // React can clear the ref before the passive cleanup detaches listeners.
+    const mountedHost = hostRef.current!
+    term.open(mountedHost)
 
     // Search over the scrollback. The match highlighting — and the counter that
     // rides on its onDidChangeResults event — is proposed API, which this
@@ -573,7 +575,7 @@ export function TerminalView({
       ev.stopPropagation() // keep it away from xterm's mouse reporting
       term.scrollLines(wheelLines(term, ev))
     }
-    hostRef.current?.addEventListener('wheel', onWheelCapture, {
+    mountedHost.addEventListener('wheel', onWheelCapture, {
       capture: true,
       passive: false
     })
@@ -644,7 +646,7 @@ export function TerminalView({
       t = setTimeout(fitNow, 100)
     }
     const ro = new ResizeObserver(doFit)
-    ro.observe(hostRef.current!)
+    ro.observe(mountedHost)
     window.addEventListener('resize', doFit)
 
     // Coming back from minimized/occluded: the frames xterm's scrollbar sync
@@ -669,7 +671,7 @@ export function TerminalView({
       offCO()
       el?.removeEventListener('contextmenu', onContext)
       el?.removeEventListener('wheel', onWheel)
-      hostRef.current?.removeEventListener('wheel', onWheelCapture, { capture: true })
+      mountedHost.removeEventListener('wheel', onWheelCapture, { capture: true })
       ro.disconnect()
       window.removeEventListener('resize', doFit)
       document.removeEventListener('visibilitychange', onVisible)
@@ -704,10 +706,20 @@ export function TerminalView({
       // a terminal on is the one frame its scrollbar has to be right. Repairing
       // separately costs nothing when nothing is wrong.
       repairIfStuck(term)
-      term.focus()
+      if (findInputRef.current) findInputRef.current.focus()
+      else term.focus()
     })
     return () => cancelAnimationFrame(raf)
   }, [visible, session.id])
+
+  // An agent's searchable surface here is the terminal scrollback. Subscribe
+  // to the request itself too: the hit may be the already-selected session.
+  const pendingFind = useStore((s) => s.pendingFind?.sessionId === session.id ? s.pendingFind : null)
+  React.useEffect(() => {
+    if (!visible || !pendingFind) return
+    const term = useStore.getState().takePendingFind(session.id)
+    if (term) setFind({ open: true, term, caseSensitive: false })
+  }, [visible, session.id, pendingFind])
 
   // --- run the search as the term / options change ---
   React.useEffect(() => {

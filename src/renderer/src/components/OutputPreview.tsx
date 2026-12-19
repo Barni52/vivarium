@@ -2,7 +2,8 @@ import React from 'react'
 import type { OutputFileRead } from '@shared/types'
 import { useStore } from '../state/store'
 import { MONO } from '../theme'
-import { isDiffFile, parseDiff, type DiffFile, type ParsedDiff } from '../diffParse'
+import { isDiffFile, parseDiff, type ParsedDiff } from '../diffParse'
+import { DiffReview } from './DiffReview'
 import { formatSize, outputFileFrom, outputRelative } from '../outputPaths'
 import { leaf } from '../paths'
 import { ImageViewer } from './chat/ChatLog'
@@ -11,11 +12,18 @@ import { Chevron, Close, Trash } from './Icons'
 import { LineCounts } from './LineCounts'
 import { PanelBtn } from './ui'
 
-/**
- * A file past this many rows opens collapsed: its header still reports its size,
- * and a 40,000-line lockfile does not get 40,000 divs until someone asks.
- */
-const DIFF_AUTO_OPEN = 400
+// Folder notifications include unrelated writes. Serialising two image data
+// URLs just to compare them can allocate tens of MB per notification.
+function sameRead(prev: OutputFileRead | null, next: OutputFileRead): boolean {
+  if (!prev || prev.kind !== next.kind) return false
+  if (next.kind === 'missing' || prev.kind === 'missing') return true
+  if (prev.size !== next.size) return false
+  if (next.kind === 'text') {
+    return prev.kind === 'text' && prev.following === next.following && prev.text === next.text
+  }
+  if (next.kind === 'image') return prev.kind === 'image' && prev.dataUrl === next.dataUrl
+  return true
+}
 
 const smallBtn: React.CSSProperties = {
   height: 26,
@@ -70,23 +78,25 @@ export function OutputPreview({ path }: { path: string }): React.ReactElement {
   const canReference = useStore((s) => s.canReferenceOutput())
   const deleteOutputPath = useStore((s) => s.deleteOutputPath)
   const [read, setRead] = React.useState<OutputFileRead | null>(null)
+  const [follow, setFollow] = React.useState(false)
 
   React.useEffect(() => {
     let alive = true
-    void window.vivarium.readOutputFile(path).then((next) => {
+    void window.vivarium.readOutputFile(path, follow).then((next) => {
       if (!alive) return
+      if (next.kind !== 'text') setFollow(false)
       // Same bytes, same object: a busy folder must not re-parse an unchanged file.
-      setRead((prev) => (JSON.stringify(prev) === JSON.stringify(next) ? prev : next))
+      setRead((prev) => (sameRead(prev, next) ? prev : next))
     })
     return () => {
       alive = false
     }
-  }, [path, tree])
+  }, [path, tree, follow])
 
   const name = leaf(path)
   const text = read?.kind === 'text' ? read.text : ''
   const diff = React.useMemo(
-    () => (read?.kind === 'text' && isDiffFile(name, text) ? parseDiff(text) : null),
+    () => (read?.kind === 'text' && !read.following && isDiffFile(name, text) ? parseDiff(text) : null),
     [read, name, text]
   )
   const writer = React.useMemo(() => writerOf(path), [path, read]) // eslint-disable-line react-hooks/exhaustive-deps
@@ -220,7 +230,7 @@ export function OutputPreview({ path }: { path: string }): React.ReactElement {
           </div>
 
           {read && (
-            <PreviewBody read={read} name={name} diff={diff} onOpen={() => openFile(path)} />
+            <PreviewBody read={read} name={name} diff={diff} onOpen={() => openFile(path)} setFollow={setFollow} />
           )}
 
           {read?.kind === 'text' && read.truncated && (
@@ -236,7 +246,7 @@ export function OutputPreview({ path }: { path: string }): React.ReactElement {
               }}
             >
               <span style={{ flex: 1, color: 'var(--warn)' }}>
-                Showing the first {formatSize(text.length)} of {size}
+                Showing the {read.following ? 'last' : 'first'} {formatSize(read.shownBytes)} of {size}
               </span>
               <button onClick={() => openFile(path)} style={smallBtn}>
                 Open in app
@@ -287,14 +297,24 @@ function PreviewBody({
   read,
   name,
   diff,
+  setFollow,
   onOpen
 }: {
   read: OutputFileRead
   name: string
   diff: ParsedDiff | null
+  setFollow: (follow: boolean) => void
   onOpen: () => void
 }): React.ReactElement | null {
   const [viewing, setViewing] = React.useState(false)
+  const [source, setSource] = React.useState(false)
+  const [wrap, setWrap] = React.useState(false)
+  const pane = React.useRef<HTMLDivElement>(null)
+  const following = read.kind === 'text' && read.following
+  React.useLayoutEffect(() => {
+    const el = pane.current
+    if (el && following) el.scrollTop = el.scrollHeight
+  }, [read, following, wrap])
   if (read.kind === 'missing') return null
   if (read.kind === 'none') {
     return (
@@ -331,102 +351,41 @@ function PreviewBody({
     )
   }
   if (diff && diff.files.length > 0) {
-    return (
-      <div className="vchat-scroll" style={{ ...body, display: 'flex', flexDirection: 'column', gap: 10 }}>
-        {diff.files.map((f) => (
-          <DiffCard key={f.path} file={f} />
-        ))}
-      </div>
-    )
+    return <DiffReview files={diff.files} />
   }
-  if (/\.(md|markdown)$/i.test(name)) {
-    return (
-      <div className="vchat-scroll" style={body}>
-        <Md src={read.text} />
-      </div>
-    )
-  }
+  const markdown = /\.(md|markdown)$/i.test(name)
+  const render = markdown && !source && !following
   return (
-    <div
-      className="vchat-scroll"
-      style={{
-        ...body,
-        fontFamily: MONO,
-        fontSize: 11.5,
-        lineHeight: '18px',
-        color: 'var(--fg)',
-        // A file keeps its lines. A diff that has no diff in it is one sentence
-        // saying so, and that should wrap rather than scroll sideways.
-        whiteSpace: diff ? 'pre-wrap' : 'pre'
-      }}
-    >
-      {diff ? diff.message || read.text : read.text}
-    </div>
-  )
-}
-
-/** One file of a diff, folded by clicking its header. */
-function DiffCard({ file }: { file: DiffFile }): React.ReactElement {
-  const [open, setOpen] = React.useState(file.lines.length <= DIFF_AUTO_OPEN)
-  return (
-    <div style={{ flex: 'none', border: '1px solid var(--border)', background: 'var(--card2)', overflow: 'hidden' }}>
-      <button
-        onClick={() => setOpen(!open)}
-        title={file.path}
-        style={{
-          width: '100%',
-          height: 30,
-          display: 'flex',
-          alignItems: 'center',
-          gap: 8,
-          padding: '0 10px',
-          border: 0,
-          borderBottom: open ? '1px solid var(--border)' : 0,
-          background: 'transparent',
-          color: 'var(--fg)',
-          fontFamily: MONO,
-          fontSize: 11.5,
-          textAlign: 'left',
-          cursor: 'pointer'
-        }}
-      >
-        <Chevron
-          size={11}
-          style={{ flex: 'none', transform: `rotate(${open ? 90 : 0}deg)`, transition: 'transform .12s' }}
-        />
-        <span style={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-          {file.path}
-        </span>
-        <LineCounts counts={file} />
-      </button>
-      {open && (
-        <div style={{ overflowX: 'auto', fontFamily: MONO, fontSize: 11.5, lineHeight: '18px' }}>
-          {file.lines.map((line, i) => (
-            <DiffLine key={i} line={line} />
-          ))}
+    <>
+      {!diff && (
+        <div style={{ display: 'flex', padding: '9px 14px 0', gap: 6 }}>
+          {markdown && !following && (
+            <button style={smallBtn} onClick={() => setSource(!source)}>
+              {source ? 'Preview' : 'View source'}
+            </button>
+          )}
+          {!render && (
+            <button style={smallBtn} onClick={() => setWrap(!wrap)}>{wrap ? 'Unwrap' : 'Wrap lines'}</button>
+          )}
+          {!markdown && (
+            <button style={{ ...smallBtn, color: following ? 'var(--accent2)' : 'var(--fg)' }}
+              aria-pressed={following} title="Keep the newest lines in view as this file changes"
+              onClick={() => setFollow(!following)}>
+              {following ? 'Following · Back to start' : 'Follow end'}
+            </button>
+          )}
         </div>
       )}
-    </div>
-  )
-}
-
-function DiffLine({ line }: { line: string }): React.ReactElement {
-  const sign = line[0] === '+' ? '+' : line[0] === '-' ? '−' : ''
-  return (
-    <div
-      style={{
-        display: 'flex',
-        // As wide as the widest row, so a tint runs the whole length of a long
-        // line once it is scrolled. The tool card's diff makes the same point.
-        width: 'max-content',
-        minWidth: '100%',
-        background: sign === '+' ? 'var(--ins-soft)' : sign === '−' ? 'var(--del-soft)' : 'transparent',
-        color: sign ? 'var(--fg)' : 'var(--muted)'
-      }}
-    >
-      <span style={{ width: 18, flex: 'none', textAlign: 'center' }}>{sign}</span>
-      {/* Context keeps its leading space and a blank line still takes a row. */}
-      <span style={{ whiteSpace: 'pre', paddingRight: 10 }}>{(sign ? line.slice(1) : line) || ' '}</span>
-    </div>
+      <div ref={pane} key={String(following)} className="vchat-scroll" style={body}>
+        {render ? <Md src={read.text} /> : (
+          <div style={{
+            fontFamily: MONO, fontSize: 11.5, lineHeight: '18px', color: 'var(--fg)',
+            whiteSpace: diff || wrap ? 'pre-wrap' : 'pre', overflowWrap: 'anywhere'
+          }}>
+            {diff ? diff.message || read.text : read.text}
+          </div>
+        )}
+      </div>
+    </>
   )
 }

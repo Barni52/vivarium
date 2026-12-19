@@ -1040,8 +1040,11 @@ export function registerIpc(win: BrowserWindow, store: ConfigStore): void {
   let outputWatcher: FSWatcher | null = null
   let outputFolder: string | undefined
   let watchDebounce: ReturnType<typeof setTimeout> | null = null
+  let burstStart = 0
 
   function startOutputWatcher(): void {
+    if (watchDebounce) clearTimeout(watchDebounce)
+    watchDebounce = null
     if (outputWatcher) {
       try {
         outputWatcher.close()
@@ -1054,11 +1057,19 @@ export function registerIpc(win: BrowserWindow, store: ConfigStore): void {
     outputFolder = folder
     if (!folder) return
     try {
-      // recursive watch is supported on Windows; debounce to coalesce bursts.
+      // Wait out ordinary bursts, but don't starve the preview while a
+      // process appends to a log more often than every 200 ms.
       outputWatcher = watch(folder, { recursive: true }, () => {
         if (watchDebounce) clearTimeout(watchDebounce)
-        watchDebounce = setTimeout(() => emit(CH.outputChanged, {}), 200)
+        else burstStart = Date.now()
+        watchDebounce = setTimeout(() => {
+          watchDebounce = null
+          emit(CH.outputChanged, {})
+        }, Math.min(200, Math.max(0, burstStart + 1000 - Date.now())))
       })
+      // A removed Windows directory can report an asynchronous watcher
+      // error. The preview should show "missing", not take down main.
+      outputWatcher.on('error', () => emit(CH.outputChanged, {}))
     } catch {
       outputWatcher = null // folder missing / not watchable
     }
@@ -1085,6 +1096,7 @@ export function registerIpc(win: BrowserWindow, store: ConfigStore): void {
 
   /** What the preview reads of a text file. Past this it says so and offers the real app. */
   const OUTPUT_READ_LIMIT = 2 * 1024 * 1024
+  const OUTPUT_TAIL_LIMIT = 128 * 1024
   /**
    * A picture has to arrive whole, so it gets its own larger limit, and past
    * that it is simply a file with no preview. There is no file URL to hand the
@@ -1169,7 +1181,7 @@ export function registerIpc(win: BrowserWindow, store: ConfigStore): void {
     return target.startsWith(resolve(folder) + sep) ? target : null
   }
 
-  ipcMain.handle(CH.readOutputFile, async (_e, abs: string): Promise<OutputFileRead> => {
+  ipcMain.handle(CH.readOutputFile, async (_e, abs: string, follow = false): Promise<OutputFileRead> => {
     const target = outputTarget(abs)
     if (!target) return { kind: 'missing' }
     try {
@@ -1186,17 +1198,28 @@ export function registerIpc(win: BrowserWindow, store: ConfigStore): void {
       if (OUTPUT_OPAQUE.has(ext)) return { kind: 'none', size }
       // Only the bytes that will be shown: this can be a 48 MB log, and the
       // watcher re-reads it on every change while it is open.
-      const want = Math.min(size, OUTPUT_READ_LIMIT)
+      const want = Math.min(size, follow ? OUTPUT_TAIL_LIMIT : OUTPUT_READ_LIMIT)
       const buffer = Buffer.alloc(want)
       const file = await open(target, 'r')
-      const { bytesRead } = await file.read(buffer, 0, want, 0).finally(() => file.close())
+      const { bytesRead } = await file.read(buffer, 0, want, follow ? size - want : 0).finally(() => file.close())
       const bytes = buffer.subarray(0, bytesRead)
       if (bytes.subarray(0, OUTPUT_SNIFF).includes(0)) return { kind: 'none', size }
-      const truncated = size > OUTPUT_READ_LIMIT
-      // Cut at the last whole line, or the limit can land inside a multibyte
-      // character and the preview ends in a replacement glyph.
-      const end = truncated ? bytes.lastIndexOf(0x0a) + 1 : bytes.length
-      return { kind: 'text', text: bytes.subarray(0, end || bytes.length).toString('utf8'), size, truncated }
+      const truncated = size > want
+      // Prefer whole lines. A single minified line may exceed the entire
+      // budget, so also handle a cut inside a UTF-8 code point.
+      let start = 0
+      let end = bytes.length
+      if (truncated && follow) {
+        const next = bytes.indexOf(0x0a) + 1
+        if (next < end) start = next
+        while (start < end && (bytes[start] & 0xc0) === 0x80) start++
+      } else if (truncated) {
+        end = bytes.lastIndexOf(0x0a) + 1 || bytes.length
+      }
+      const text = new TextDecoder('utf-8', { ignoreBOM: true }).decode(bytes.subarray(start, end), {
+        stream: truncated && !follow
+      })
+      return { kind: 'text', text, size, truncated, following: follow, shownBytes: Buffer.byteLength(text) }
     } catch {
       return { kind: 'missing' }
     }
@@ -1619,7 +1642,7 @@ export function registerIpc(win: BrowserWindow, store: ConfigStore): void {
    */
   ipcMain.handle(
     CH.searchTranscripts,
-    async (_e, query: string): Promise<TranscriptSearchResult> => {
+    async (_e, query: string, hostOnly = false): Promise<TranscriptSearchResult> => {
       const term = typeof query === 'string' ? query.trim() : ''
       if (!term) return { ok: true, hits: [] }
       // A host project's conversations — its chats' and its agents' — are on
@@ -1635,14 +1658,14 @@ export function registerIpc(win: BrowserWindow, store: ConfigStore): void {
           ...(s.previousClaudeSessionIds ?? [])
         ])
       const [r, h] = await Promise.all([
-        docker.searchTranscripts(term),
+        hostOnly
+          ? { ok: true, counts: new Map<string, number>(), snippets: new Map<string, string>(), error: undefined }
+          : docker.searchTranscripts(term),
         searchHostTranscripts(hostOwned, term, SNIPPET_BEFORE, SNIPPET_AFTER)
       ])
-      // A docker failure is still the answer when the host had nothing to say;
-      // when it did, its hits are returned rather than thrown away over a daemon
-      // that a host chat never needed — on a machine with only host projects,
-      // Docker may not be installed at all.
-      if (!r.ok && h.counts.size === 0) return { ok: false, hits: [], error: r.error }
+      // Zero local hits is useful too. Mark partial coverage even when local
+      // hits exist, so silence from a stopped daemon never looks conclusive.
+      if (!r.ok && !hostOwned.length) return { ok: false, hits: [], error: r.error }
       for (const [uuid, n] of h.counts) {
         r.counts.set(uuid, n)
         const fragment = h.fragments.get(uuid)
@@ -1695,7 +1718,7 @@ export function registerIpc(win: BrowserWindow, store: ConfigStore): void {
       // is nearly always the one being looked for, and a uuid has no other order
       // worth sorting by — the file's mtime would need a second docker call.
       hits.sort((a, b) => b.matches - a.matches)
-      return { ok: true, hits }
+      return { ok: true, hits, ...(r.ok ? {} : { dockerUnavailable: true }) }
     }
   )
 

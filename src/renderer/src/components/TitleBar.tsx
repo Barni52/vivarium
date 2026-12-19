@@ -1,6 +1,6 @@
 import React from 'react'
 import type { UsageLimit } from '@shared/types'
-import { PanelToggle } from './Icons'
+import { PanelToggle, Search } from './Icons'
 import { Logo } from './Logo'
 import { useStore } from '../state/store'
 import { chipSummary } from '../claude'
@@ -114,6 +114,7 @@ function UsageChip({
           the same object at two sizes, and both keep the track visible under an
           empty fill — "none used" has to look different from "no data". */}
       <span
+        className="title-meter"
         style={{
           width: 56,
           height: 7,
@@ -128,7 +129,7 @@ function UsageChip({
       <span style={{ fontSize: 11.5, color: 'var(--muted)', minWidth: 28 }}>
         {Math.round(pct)}%
       </span>
-      {cd && <span style={{ fontSize: 11.5, color: 'var(--dim)' }}>{cd}</span>}
+      {cd && <span className="title-extra" style={{ fontSize: 11.5, color: 'var(--dim)' }}>{cd}</span>}
     </span>
   )
 }
@@ -313,7 +314,7 @@ function ClaudeChip(): React.ReactElement | null {
         )}
         {/* The product's own name for itself, in the warm accent — the one word
             in this bar that is a brand rather than a reading. */}
-        <span style={{ color: 'var(--accent2)' }}>claude</span>
+        <span className="title-extra" style={{ color: 'var(--accent2)' }}>claude</span>
         <span style={{ fontFamily: MONO, fontSize: 11.5 }}>
           {chip.label}
           {/* mixed versions across containers: the chip shows the oldest, the
@@ -322,6 +323,7 @@ function ClaudeChip(): React.ReactElement | null {
         </span>
         {behind && status?.latest && (
           <span
+            className="title-upgrade"
             style={{
               color: 'var(--str)',
               fontFamily: MONO,
@@ -340,6 +342,7 @@ export function TitleBar(): React.ReactElement {
   const v = window.vivarium
   const collapsed = useStore((s) => s.sidebarCollapsed)
   const toggleSidebar = useStore((s) => s.toggleSidebar)
+  const openLauncher = useStore((s) => s.openLauncher)
   const [toggleHover, setToggleHover] = React.useState(false)
   return (
     <div
@@ -359,7 +362,7 @@ export function TitleBar(): React.ReactElement {
         ...drag
       }}
     >
-      <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 10, whiteSpace: 'nowrap', flex: 'none' }}>
         <button
           title={collapsed ? 'Show sidebar' : 'Hide sidebar'}
           onClick={toggleSidebar}
@@ -383,14 +386,26 @@ export function TitleBar(): React.ReactElement {
         </button>
         <Logo size={18} style={{ flex: 'none' }} />
         <span style={{ fontSize: 13.5, fontWeight: 700, letterSpacing: '.2px' }}>Vivarium</span>
-        <span style={{ fontSize: 11.5, color: 'var(--dim)', fontWeight: 400 }}>session manager</span>
         <AppVersion />
-        {/* Its own separator and a little more air: the three swatches are the
-            one *control* in this group, and everything to their left is a label. */}
+        <button
+          title="Jump to a session, output file or action (Ctrl+Shift+P)"
+          aria-label="Quick open"
+          aria-keyshortcuts="Control+Shift+P"
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={openLauncher}
+          style={{
+            ...noDrag, display: 'flex', alignItems: 'center', gap: 7, height: 23, padding: '0 8px',
+            color: 'var(--muted)', background: 'var(--input)', border: '1px solid var(--border)',
+            fontSize: 11.5, borderRadius: 'var(--radius-sm)', cursor: 'pointer'
+          }}
+        >
+          <Search size={12} /> <span className="title-quick">Quick open</span>
+          <kbd className="title-quick" style={{ fontSize: 10, color: 'var(--dim)' }}>Ctrl ⇧ P</kbd>
+        </button>
         <span style={{ width: 1, height: 14, background: 'var(--border)', flex: 'none', marginLeft: 2 }} />
         <ThemeSwitch />
       </div>
-      <div style={{ display: 'flex', alignItems: 'stretch', alignSelf: 'stretch' }}>
+      <div style={{ display: 'flex', alignItems: 'stretch', alignSelf: 'stretch', whiteSpace: 'nowrap' }}>
         {/* No noDrag on the wrapper: the usage chips are hover-tooltip-only, so
             the region stays draggable (tooltips still fire over a drag region).
             The version chip opts out on its own — it's the one click target. */}

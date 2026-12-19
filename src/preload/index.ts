@@ -113,8 +113,8 @@ const api = {
     ipcRenderer.invoke(CH.setSharedOutput, folder),
   outputTree: (): Promise<OutputNode[]> => ipcRenderer.invoke(CH.outputTree),
   openOutputFile: (abs: string): Promise<string> => ipcRenderer.invoke(CH.openOutputFile, abs),
-  readOutputFile: (abs: string): Promise<OutputFileRead> =>
-    ipcRenderer.invoke(CH.readOutputFile, abs),
+  readOutputFile: (abs: string, follow = false): Promise<OutputFileRead> =>
+    ipcRenderer.invoke(CH.readOutputFile, abs, follow),
   revealOutputFile: (abs: string): Promise<string> =>
     ipcRenderer.invoke(CH.revealOutputFile, abs),
   openOutputFolder: (): Promise<string> => ipcRenderer.invoke(CH.openOutputFolder),
@@ -236,8 +236,8 @@ const api = {
   // Grep every conversation on the shared creds volume. App-wide rather than
   // per-session: it answers with no chat open and reaches conversations whose
   // session has been deleted.
-  searchTranscripts: (query: string): Promise<TranscriptSearchResult> =>
-    ipcRenderer.invoke(CH.searchTranscripts, query),
+  searchTranscripts: (query: string, hostOnly = false): Promise<TranscriptSearchResult> =>
+    ipcRenderer.invoke(CH.searchTranscripts, query, hostOnly),
   /** Re-scan what `/` can expand; the fresh list arrives as a `meta` event. */
   chatRefreshCommands: (sessionId: string): void =>
     ipcRenderer.send(CH.chatRefreshCommands, sessionId),

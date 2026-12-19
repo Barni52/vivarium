@@ -257,6 +257,7 @@ export const ChatView = React.memo(function ChatView({
   const loadSubagent = useStore((s) => s.loadSubagent)
   const loadImage = useStore((s) => s.loadImage)
   const takePendingFind = useStore((s) => s.takePendingFind)
+  const pendingFind = useStore((s) => s.pendingFind?.sessionId === session.id ? s.pendingFind : null)
 
   // Draft and pending chips live here, not in the store: they are meant to die
   // with the view. A cross-project move remounts this component (TerminalHost
@@ -511,11 +512,11 @@ export const ChatView = React.memo(function ChatView({
    * the two guards agree.
    */
   React.useEffect(() => {
-    if (!visible) return
+    if (!visible || !pendingFind) return
     const term = takePendingFind(session.id)
     if (term === null) return
     setFind({ term, caseSensitive: false, at: 0 })
-  }, [visible, session.id, takePendingFind])
+  }, [visible, session.id, pendingFind, takePendingFind])
 
   // Ctrl + wheel zooms, the terminal's convention, and a plain wheel up lets go
   // of the tail. A native listener because the zoom has to be non-passive: React

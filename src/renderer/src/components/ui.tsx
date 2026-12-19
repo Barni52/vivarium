@@ -24,8 +24,40 @@ export function Overlay({
   children: React.ReactNode
   center?: boolean
 }): React.ReactElement {
+  const root = React.useRef<HTMLDivElement>(null)
+  const [previous] = React.useState(() => document.activeElement)
+  React.useLayoutEffect(() => {
+    const el = root.current!
+    // Keep an explicit autoFocus. Otherwise focus the surface itself: pressing
+    // Enter after opening a confirmation must never default to Delete or Quit.
+    if (!el.contains(document.activeElement)) el.focus({ preventScroll: true })
+    return () => {
+      if (previous instanceof HTMLElement && previous.isConnected) previous.focus({ preventScroll: true })
+    }
+  }, [previous])
+
   return (
     <div
+      ref={root}
+      tabIndex={-1}
+      onKeyDown={(e) => {
+        if (e.defaultPrevented || e.nativeEvent.isComposing) return
+        if (e.key === 'Escape') {
+          // Otherwise this reaches ChatView after the dialog is already gone.
+          e.preventDefault()
+          e.stopPropagation()
+          onClose()
+        }
+        if (e.key !== 'Tab') return
+        const fields = Array.from(e.currentTarget.querySelectorAll<HTMLElement>(
+          'button,input,textarea,select,a[href],[tabindex]'
+        )).filter((el) => el.tabIndex >= 0 && !el.matches(':disabled') && el.getClientRects().length)
+        const next = e.shiftKey ? fields.at(-1) : fields[0]
+        if (!next || e.target === e.currentTarget || e.target === (e.shiftKey ? fields[0] : fields.at(-1))) {
+          e.preventDefault()
+          next?.focus()
+        }
+      }}
       onClick={onClose}
       style={{
         ...overlayStyle,

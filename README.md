@@ -1,7 +1,7 @@
 # Vivarium
 
-A minimal Windows desktop session manager that runs **Claude Code** agents in isolated
-Docker containers with **selective folder mounts**, and groups terminal sessions by project.
+A Windows desktop session manager for **Claude Code** chats, agents and terminals.
+Run projects on the host or in Docker containers with **selective folder mounts**.
 
 
 https://github.com/user-attachments/assets/69d2c91e-1407-4a89-9815-5c3b8d28be3e
@@ -17,8 +17,9 @@ Isolation is physical: only the folders you select are bind-mounted into the con
 ## What it does
 
 - **One container per project**, created lazily on first session start (`vivarium-<project>`).
-- Three session types, all rendered in a single terminal view (no tabs, no panes):
-  - **Agent** — `docker exec … claude --dangerously-skip-permissions` in the container.
+- Four session types share the main workspace.
+  - **Chat** — a conversation view with Markdown, tool calls, questions and an outline.
+  - **Agent** — the interactive Claude Code terminal in a container or on the Windows host.
   - **Terminal · container** — `bash` inside the container (`/workspace`).
   - **Terminal · host** — PowerShell (`pwsh`, falling back to `powershell`) in the project folder.
 - Selected folders mount at `/workspace/<leaf>`; `node_modules` / `.angular` / `target` are
@@ -29,6 +30,29 @@ Isolation is physical: only the folders you select are bind-mounted into the con
 - Paste an image from the Windows clipboard into an agent with **Ctrl+V** — it is written into a
   container-mounted temp dir and its path typed into the prompt.
 
+### Getting around
+
+Press **Ctrl+Shift+P** from a chat or terminal to open **Quick open**. Type words in
+any order, such as a project and part of a branch name. Use Tab or Shift+Tab to
+cycle through All, Attention, Output and Actions. Use ↑ and ↓ to choose, Enter to
+open, and Esc to dismiss. Attention includes unanswered questions and unseen
+completions. Recent sessions are remembered in this window until it closes.
+
+Choose **Search conversations** for a case-sensitive text search inside transcripts.
+**Host only** skips Docker and searches conversations owned by Vivarium host projects.
+**Current only** hides retired and outside results without another disk scan.
+The count is matching lines, including subagents. Opening a current hit searches
+loaded chat history or terminal scrollback, which may contain less than the archive.
+
+### Reviewing Output
+
+- Preview a patch, diff or `changes.txt` to filter by path or code. Fold and expand
+  operate on the filtered files. Check off reviewed files and use **Hide reviewed**
+  to work through the remainder. Marks reset on content changes or closing the preview.
+- **View source** switches Markdown to plain text. **Wrap lines** keeps wide text in view.
+- **Follow end** shows up to the last 128 KiB of a plain text file and scrolls to the
+  newest lines on folder changes. Return to the start to read the first 2 MiB.
+
 ### Session persistence
 
 Sessions have **no multiplexer** (no tmux): an agent runs as a plain `docker exec`. It survives
@@ -38,7 +62,8 @@ container — only the project's explicit stop control does.
 
 ## Prerequisites
 
-- **Docker Desktop** or **Rancher Desktop** with the `docker` CLI on your `PATH`.
+- **Docker Desktop** or **Rancher Desktop** with `docker` on your `PATH` for container projects.
+- **Claude Code** installed on Windows for host chats and agents.
 - **Node 20+** (for development / building the app).
 - Windows 10/11.
 
@@ -47,7 +72,16 @@ container — only the project's explicit stop control does.
 ```powershell
 npm install        # no compiler needed: node-pty ships an N-API prebuild
 npm run dev        # electron-vite dev server + Electron
+npm run typecheck  # main, preload and renderer
+npm run lint       # ESLint and React Hooks checks
+npm run compile    # build the app without packaging an installer
+npm run bench:search  # local synthetic host transcript benchmark
 ```
+
+The benchmark runs the host reader in five fresh Node processes against a temporary
+64 MiB archive. Compare elapsed time, peak resident memory and the longest gap
+between 5 ms timer ticks on the same machine. Each run should find 64 matching lines.
+It needs neither Claude credentials nor Docker and removes its fixture on exit.
 
 The first time you start a project's container the image is built (~1–2 min for slim, ~5–10 min
 for full); build output streams into that session's terminal.

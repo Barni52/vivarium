@@ -7,7 +7,7 @@ export interface DiffFile {
   path: string
   added: number
   removed: number
-  /** the hunks' own lines, `@@` headers included; git's preamble is dropped */
+  /** Hunk lines plus rename, mode and binary details for metadata-only changes. */
   lines: string[]
 }
 
@@ -44,6 +44,8 @@ export function parseDiff(text: string): ParsedDiff {
   let file: DiffFile | null = null
   // Below `@@`, a `---` line is a removed line of text. Above it, a header.
   let inHunk = false
+  let oldLeft = 0
+  let newLeft = 0
   const source = text.replace(/\r\n/g, '\n').replace(/\n+$/, '').split('\n')
 
   const start = (path: string): void => {
@@ -52,17 +54,22 @@ export function parseDiff(text: string): ParsedDiff {
     inHunk = false
   }
 
+  let skipPair = -1
   source.forEach((line, i) => {
     const git = /^diff --git "?a\/.+ "?b\/(.+)$/.exec(line)
     if (git) return start(git[1])
     // A plain unified diff has no `diff --git` line, so a file starts at its
-    // `---`/`+++` pair. Inside a hunk that pair could be real content, unless
-    // an `@@` follows it, and nothing but a new file does that.
+    // `---`/`+++` pair. A replacement can look exactly like that even at the
+    // end of a hunk immediately before the next @@. Respect its declared span.
     const pair = line.startsWith('--- ') && source[i + 1]?.startsWith('+++ ')
-    if (pair && (!inHunk || source[i + 2]?.startsWith('@@'))) {
-      if (file?.lines.length || !file) {
-        start(source[i + 1].slice(4).replace(/^b\//, '').split('\t')[0])
+    if (i === skipPair) return
+    if (pair && (!inHunk || (oldLeft <= 0 && newLeft <= 0))) {
+      if (inHunk || !file) {
+        const to = source[i + 1].slice(4).split('\t')[0]
+        const from = line.slice(4).split('\t')[0]
+        start(to === '/dev/null' ? from.replace(/^a\//, '') : to.replace(/^b\//, ''))
       }
+      skipPair = i + 1
       return
     }
     const current = file as DiffFile | null
@@ -72,12 +79,17 @@ export function parseDiff(text: string): ParsedDiff {
     }
     if (line.startsWith('@@')) {
       inHunk = true
+      const span = /^@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@/.exec(line)
+      oldLeft = Number(span?.[1] ?? 1)
+      newLeft = Number(span?.[2] ?? 1)
       current.lines.push(line)
     } else if (inHunk) {
       current.lines.push(line)
+      if (line[0] === '-' || line[0] === ' ') oldLeft--
+      if (line[0] === '+' || line[0] === ' ') newLeft--
       if (line[0] === '+') current.added++
       else if (line[0] === '-') current.removed++
-    } else if (line.startsWith('Binary files')) {
+    } else if (/^(Binary files |GIT binary patch|(?:rename|copy) (?:from|to) |(?:old|new|new file|deleted file) mode )/.test(line)) {
       current.lines.push(line)
     }
   })

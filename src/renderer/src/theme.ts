@@ -489,7 +489,7 @@ export function applyTheme(name: ThemeName): void {
  */
 export function crossfadeTheme(update: () => void): void {
   const doc = document as Document & { startViewTransition?: (cb: () => void) => unknown }
-  if (!doc.startViewTransition || document.visibilityState === 'hidden') {
+  if (!doc.startViewTransition || document.visibilityState === 'hidden' || matchMedia('(prefers-reduced-motion: reduce)').matches) {
     update()
     return
   }
@@ -596,6 +596,18 @@ const APP_CSS = `
   ::-webkit-scrollbar-thumb{background:var(--border);border:2px solid transparent;background-clip:padding-box}
   ::-webkit-scrollbar-thumb:hover{background:var(--dim)}
   input,button,textarea{font-family:inherit}
+  .quick-option:hover{background:var(--card2)}
+  /* Keep the native window controls on screen with both usage limits, a
+     version update and a second window's instance number all present. */
+  @media(max-width:1240px){.title-extra{display:none}}
+  @media(max-width:1100px){.title-quick{display:none}}
+  @media(max-width:985px){.title-meter,.title-upgrade{display:none!important}}
+  @media(prefers-reduced-motion:reduce){
+    *,*::before,*::after{
+      animation-duration:.01ms!important;animation-iteration-count:1!important;
+      transition-duration:0s!important;scroll-behavior:auto!important
+    }
+  }
   @keyframes vthink{0%,60%,100%{opacity:.25;transform:translateY(0)}30%{opacity:1;transform:translateY(-2px)}}
   @keyframes vpending{0%,100%{opacity:.35}50%{opacity:1}}
   @keyframes vover{from{opacity:0}to{opacity:1}}

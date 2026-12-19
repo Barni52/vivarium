@@ -69,6 +69,7 @@ export type DialogKind =
   | 'claudeUpdate'
   | 'volumes'
   | 'searchTranscripts'
+  | 'launcher'
   | null
 
 export interface ContextMenuItem {
@@ -373,6 +374,11 @@ const emptyChat = (): ChatSessionState => ({
  * same operation.
  */
 function applyEntries(list: ChatEntry[], incoming: ChatEntry[]): ChatEntry[] {
+  // Most traffic is an ordinary text/tool update. Keep the two order-changing
+  // events on the explicit path below, including batches that contain either.
+  if (!incoming.some((e) => e.kind === 'turn' || e.kind === 'stop')) {
+    return mergeEntriesById(list, incoming)
+  }
   const next = list.slice()
   for (const e of incoming) {
     // "The stop row *is* the frozen clock row": an interrupted or crashed turn
@@ -412,9 +418,21 @@ function applyEntries(list: ChatEntry[], incoming: ChatEntry[]): ChatEntry[] {
  * appeared twice — once still running, once completed — with one id between them.
  */
 function mergeEntriesById(list: ChatEntry[], incoming: ChatEntry[]): ChatEntry[] {
+  // A replay can include hundreds of updates. Pay for an index once there,
+  // never per token. Map.set preserves the insertion order of existing keys,
+  // including when the same tool opens and completes within one batch.
+  if (incoming.length >= 32) {
+    const rows = new Map<string, ChatEntry>()
+    for (const e of list) rows.set(e.id, e)
+    for (const e of incoming) rows.set(e.id, e)
+    return Array.from(rows.values())
+  }
   const next = list.slice()
   for (const e of incoming) {
-    const i = next.findIndex((x) => x.id === e.id)
+    // Streaming updates usually revise the last row or the one before a
+    // turn clock. Row ids are unique, so start at the likely end.
+    let i = next.length - 1
+    while (i >= 0 && next[i].id !== e.id) i--
     if (i >= 0) next[i] = e
     else next.push(e)
   }
@@ -448,6 +466,8 @@ export interface AppState {
   /** Where the compare popover is open, if it is. */
   diffBaseTarget: { projectId: string; top: number; left: number } | null
   selectedSessionId: string | null
+  /** Local to this window. Only ids still in config are ever offered. */
+  recentSessions: string[]
   expanded: Record<string, boolean>
   /**
    * Folders you folded, by folder id. Inverted from `expanded` so a folder
@@ -567,6 +587,8 @@ export interface AppState {
   // transcript search (the "which conversation was that in" dialog)
   /** what is in the search box; kept in the store so reopening restores it */
   transcriptQuery: string
+  transcriptHostOnly: boolean
+  transcriptPartial: boolean
   /** null until a search has actually run — [] genuinely means "no matches" */
   transcriptHits: TranscriptHit[] | null
   transcriptSearching: boolean
@@ -622,7 +644,8 @@ export interface AppState {
 
   // transcript search
   openTranscriptSearch: () => void
-  setTranscriptQuery: (q: string) => void
+  openLauncher: () => void
+  setTranscriptQuery: (q: string, hostOnly?: boolean) => void
   runTranscriptSearch: () => Promise<void>
   /** jump to the conversation a result names, with the term ready to find */
   openTranscriptHit: (hit: TranscriptHit) => void
@@ -902,6 +925,7 @@ export const useStore = create<AppState>((set, get) => ({
   composerInsert: null,
   diffBaseTarget: null,
   selectedSessionId: null,
+  recentSessions: [],
   expanded: {},
   foldedFolders: {},
   sidebarWidth: 288,
@@ -934,6 +958,8 @@ export const useStore = create<AppState>((set, get) => ({
   volumeBusy: {},
   volumeErrors: {},
   transcriptQuery: '',
+  transcriptHostOnly: false,
+  transcriptPartial: false,
   transcriptHits: null,
   transcriptSearching: false,
   pendingFind: null,
@@ -999,7 +1025,10 @@ export const useStore = create<AppState>((set, get) => ({
   },
 
   refreshBranches: async () => {
-    set({ branches: await window.vivarium.projectBranches() })
+    const branches = await window.vivarium.projectBranches()
+    const previous = get().branches
+    if (Object.keys(branches).length !== Object.keys(previous).length ||
+        Object.keys(branches).some((k) => branches[k] !== previous[k])) set({ branches })
   },
 
   refreshUsage: async () => {
@@ -1136,12 +1165,11 @@ export const useStore = create<AppState>((set, get) => ({
     for (const v of orphans) await get().removeVolume(v.name)
   },
 
+  openLauncher: () => {
+    if (!get().dialog && !get().contextMenu) set({ dialog: 'launcher' })
+  },
+
   // ---- transcript search ---------------------------------------------------
-  // Conversations pile up on the shared creds volume forever — deletion is
-  // explicit and there is no sweep — so the archive only grows and nothing could
-  // ask it anything. This is the one feature that reaches a `/clear`'d
-  // conversation, which is otherwise recoverable only through Claude's own
-  // --resume picker.
   openTranscriptSearch: () => {
     // Results are kept, the way the query is: reopening the dialog to check the
     // second hit after visiting the first should not make you search again — the
@@ -1149,22 +1177,30 @@ export const useStore = create<AppState>((set, get) => ({
     set({ dialog: 'searchTranscripts', transcriptError: undefined })
   },
 
-  setTranscriptQuery: (transcriptQuery) => set({ transcriptQuery }),
+  setTranscriptQuery: (transcriptQuery, transcriptHostOnly = get().transcriptHostOnly) =>
+    set({ transcriptQuery, transcriptHostOnly, transcriptHits: null, transcriptError: undefined, transcriptPartial: false }),
 
   runTranscriptSearch: async () => {
     const query = get().transcriptQuery.trim()
     if (!query || get().transcriptSearching) return
-    set({ transcriptSearching: true, transcriptError: undefined })
+    const hostOnly = get().transcriptHostOnly
+    // The box stays editable during a long grep. Never associate its new
+    // contents with an answer (or failure) for a previous search.
+    const current = (): boolean =>
+      get().transcriptQuery.trim() === query && get().transcriptHostOnly === hostOnly
+    set({ transcriptSearching: true, transcriptError: undefined, transcriptPartial: false, transcriptHits: null })
     try {
-      const res = await window.vivarium.searchTranscripts(query)
+      const res = await window.vivarium.searchTranscripts(query, hostOnly)
+      if (!current()) return
       set({
+        transcriptPartial: !!res.dockerUnavailable,
         transcriptHits: res.ok ? res.hits : null,
         transcriptError: res.ok ? undefined : res.error
       })
     } catch {
       // A rejected invoke has to land something, or the dialog sits on a
       // spinner that never resolves with nothing to say.
-      set({ transcriptHits: null, transcriptError: 'the search could not be run' })
+      if (current()) set({ transcriptHits: null, transcriptError: 'the search could not be run' })
     } finally {
       set({ transcriptSearching: false })
     }
@@ -1179,7 +1215,15 @@ export const useStore = create<AppState>((set, get) => ({
     // nothing to say. The row says so instead of coming here (see
     // TranscriptSearch's `openable`); this is the second half of the same rule, so
     // no other caller can make the promise either.
-    if (!hit.sessionId || hit.archived) return
+    if (!hit.sessionId || hit.archived || hit.foreign) return
+    // The dialog can outlive a /clear in another instance.
+    const owner = get().config.projects.find((p) => p.sessions.some(
+      (x) => x.id === hit.sessionId && x.claudeSessionId === hit.uuid
+    ))
+    if (!owner) {
+      set({ transcriptError: 'This conversation has changed. Search again to refresh the list.' })
+      return
+    }
     // The term rides along so the conversation opens with the find bar already
     // on it — global search says *which* conversation, find-in-chat says where
     // in it, and picking a result should not make you type the term twice.
@@ -1312,6 +1356,8 @@ export const useStore = create<AppState>((set, get) => ({
       delete notifications[sessionId]
       return {
         selectedSessionId: sessionId,
+        recentSessions: [sessionId, ...s.recentSessions.filter((id) => id !== sessionId)].slice(0, 30),
+        pendingFind: s.pendingFind?.sessionId === sessionId ? s.pendingFind : null,
         notifications,
         expanded: proj ? { ...s.expanded, [proj.id]: true } : s.expanded,
         foldedFolders
@@ -2230,6 +2276,7 @@ export const useStore = create<AppState>((set, get) => ({
         addSession: null,
         lastSessionType: addSession.type,
         selectedSessionId: created ? created.id : s.selectedSessionId,
+        recentSessions: created ? [created.id, ...s.recentSessions].slice(0, 30) : s.recentSessions,
         expanded: { ...s.expanded, [addSession.projectId]: true },
         foldedFolders
       }

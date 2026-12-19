@@ -187,7 +187,10 @@ export function snippetOf(fragment: string, query: string): string | null {
   // unescaped one is punctuation. (A window that cut a `\":\"` in half can
   // fool it, which costs a few more characters of lead and nothing else.)
   const seam = fragment.slice(0, lead).lastIndexOf('":"')
-  const body = seam < 0 ? fragment : fragment.slice(seam + 3)
+  // Stop before a closing quote and the JSON punctuation after it. An
+  // escaped quote in the prose is part of the snippet, even next to a comma.
+  const end = cut < 0 ? -1 : fragment.slice(cut + query.length).search(/(?<!\\)"(?=[,}\]])/)
+  const body = fragment.slice(seam < 0 ? 0 : seam + 3, end < 0 ? undefined : cut + query.length + end)
 
   const text = cleanSnippet(body)
   if (!text) return null
@@ -195,7 +198,7 @@ export function snippetOf(fragment: string, query: string): string | null {
   // limit on that side, or the seam trim just dropped a key. Measured on the
   // raw fragment, before unescaping moves every offset.
   const before = lead >= SNIPPET_BEFORE || seam >= 0 ? '…' : ''
-  return `${before}${text}${tail >= SNIPPET_AFTER ? '…' : ''}`
+  return `${before}${text}${end < 0 && tail >= SNIPPET_AFTER ? '…' : ''}`
 }
 
 export class DockerService {
@@ -789,6 +792,9 @@ export class DockerService {
    * is exactly `{exists: false}`.
    */
   async containerStates(projects: Project[]): Promise<ContainerState[]> {
+    // A visible host-only workspace otherwise spawns docker ps every 3s
+    // even though there's no project it could report on.
+    if (!projects.length) return []
     const out: ContainerState[] = projects.map((p) => ({
       projectId: p.id,
       running: false,

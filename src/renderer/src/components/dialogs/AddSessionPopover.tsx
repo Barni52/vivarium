@@ -147,9 +147,10 @@ export function AddSessionPopover(): React.ReactElement | null {
       step(e.key === 'ArrowDown' ? 1 : -1)
     }
     if (e.key === 'Enter') void confirm()
-    // Escape closes this one (unlike the modal dialogs) — it's a popover, and
-    // clicking anywhere outside already dismisses it.
-    if (e.key === 'Escape') closeDialog()
+    if (e.key === 'Escape') {
+      e.preventDefault()
+      closeDialog()
+    }
   }
 
   const subtitleFor = (type: SessionType): React.ReactNode => {

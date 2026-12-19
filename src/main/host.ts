@@ -1,5 +1,6 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
+import { createReadStream } from 'node:fs'
 import { access, mkdir, open, readFile, readdir, rm } from 'node:fs/promises'
 import { homedir, tmpdir } from 'node:os'
 import { delimiter, join } from 'node:path'
@@ -326,7 +327,8 @@ export async function searchHostTranscripts(
 ): Promise<{ counts: Map<string, number>; fragments: Map<string, string> }> {
   const counts = new Map<string, number>()
   const fragments = new Map<string, string>()
-  for (const uuid of uuids) {
+  if (!query || query.includes('\n')) return { counts, fragments }
+  for (const uuid of new Set(uuids)) {
     if (!UUID_RE.test(uuid)) continue
     const dir = await transcriptDir(uuid)
     if (!dir) continue
@@ -340,29 +342,79 @@ export async function searchHostTranscripts(
     let total = 0
     let densest = 0
     for (const file of files) {
-      let text: string
       try {
-        text = await readFile(file, 'utf8')
+        const { count, fragment } = await scanTranscript(file, query, before, after)
+        total += count
+        if (count > densest && fragment !== null) {
+          densest = count
+          fragments.set(uuid, fragment)
+        }
       } catch {
-        continue
-      }
-      let n = 0
-      let first: string | null = null
-      for (const line of text.split('\n')) {
-        const at = line.indexOf(query)
-        if (at < 0) continue
-        n += 1
-        first ??= line.slice(Math.max(0, at - before), at + query.length + after)
-      }
-      total += n
-      if (n > densest && first !== null) {
-        densest = n
-        fragments.set(uuid, first)
+        // A log deleted mid-search contributes no partial counts.
       }
     }
     if (total > 0) counts.set(uuid, total)
   }
   return { counts, fragments }
+}
+
+// A single tool result can be megabytes. Even a line reader would still buffer
+// all of it. Keep only the overlap needed for a split match and its snippet,
+// yielding to Electron's IPC loop between reads. The stream decoder carries
+// incomplete UTF-8 bytes; the snippet offsets, like String.slice, are UTF-16.
+async function scanTranscript(
+  file: string,
+  query: string,
+  before: number,
+  after: number
+): Promise<{ count: number; fragment: string | null }> {
+  let count = 0
+  let fragment: string | null = null
+  let tail = ''
+  let counted = false
+  const scan = (chunk: string, eof: boolean): void => {
+    const text = tail + chunk
+    tail = ''
+    let start = 0
+    if (counted) {
+      const end = text.indexOf('\n')
+      if (end < 0) return
+      start = end + 1
+      counted = false
+    }
+    // Jump from hit to hit. No split array or substring for non-matching lines.
+    while (start < text.length) {
+      const at = text.indexOf(query, start)
+      if (at < 0) {
+        if (!eof) tail = text.slice(Math.max(start, text.length - query.length + 1 - before))
+        break
+      }
+      const end = text.indexOf('\n', at)
+      if (fragment === null) {
+        const left = Math.max(start, text.lastIndexOf('\n', at) + 1, at - before)
+        const right = at + query.length + after
+        // Defer this hit until its right context arrives (or EOF).
+        if (!eof && end < 0 && right > text.length) {
+          tail = text.slice(left)
+          break
+        }
+        // A V8 sliced string would pin the entire read buffer per result.
+        const slice = text.slice(left, end < 0 ? right : Math.min(end, right))
+        fragment = Buffer.from(slice, 'utf16le').toString('utf16le')
+      }
+      count++
+      if (end < 0) {
+        counted = true
+        break
+      }
+      start = end + 1
+    }
+  }
+  for await (const chunk of createReadStream(file, { encoding: 'utf8', highWaterMark: 256 * 1024 })) {
+    scan(chunk, false)
+  }
+  scan('', true)
+  return { count, fragment }
 }
 
 /**

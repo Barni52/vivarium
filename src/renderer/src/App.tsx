@@ -16,6 +16,7 @@ import { ConfirmQuit } from './components/dialogs/ConfirmQuit'
 import { ClaudeUpdate } from './components/dialogs/ClaudeUpdate'
 import { Volumes } from './components/dialogs/Volumes'
 import { TranscriptSearch } from './components/dialogs/TranscriptSearch'
+import { Launcher } from './components/dialogs/Launcher'
 import { ContextMenu } from './components/ContextMenu'
 
 export function App(): React.ReactElement {
@@ -37,7 +38,8 @@ export function App(): React.ReactElement {
   const outputOpen = useStore((s) => s.outputOpen)
   const cycleTheme = useStore((s) => s.cycleTheme)
 
-  // Ctrl/Cmd+Shift+T — cycle midnight → graphite → paper → midnight.
+  // Ctrl/Cmd+Shift+T cycles themes, Ctrl/Cmd+Shift+P opens the launcher.
+  // Plain Ctrl+P stays with xterm for shell history.
   //
   // On `window` in the **capture** phase, which is the only place it works from
   // everywhere: a focused xterm swallows key events in the bubble phase (its
@@ -57,10 +59,13 @@ export function App(): React.ReactElement {
       // `e.code`, not `e.key`: with Shift held, `key` is 'T' on a US layout but
       // whatever the layout puts on that key elsewhere, and the shortcut is
       // about the physical key.
-      if (e.code !== 'KeyT' || !e.shiftKey || !(e.ctrlKey || e.metaKey) || e.altKey) return
+      if (!e.shiftKey || !(e.ctrlKey || e.metaKey) || e.altKey || e.isComposing) return
+      if (e.code !== 'KeyT' && e.code !== 'KeyP') return
       e.preventDefault()
       e.stopPropagation()
-      cycleTheme()
+      if (e.repeat) return
+      if (e.code === 'KeyP') useStore.getState().openLauncher()
+      else cycleTheme()
     }
     window.addEventListener('keydown', onKey, true)
     return () => window.removeEventListener('keydown', onKey, true)
@@ -195,6 +200,7 @@ export function App(): React.ReactElement {
       {dialog === 'claudeUpdate' && <ClaudeUpdate />}
       {dialog === 'volumes' && <Volumes />}
       {dialog === 'searchTranscripts' && <TranscriptSearch />}
+      {dialog === 'launcher' && <Launcher />}
       <ContextMenu />
     </div>
   )

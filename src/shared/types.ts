@@ -404,7 +404,7 @@ export interface DiffRefs {
  * `missing` covers a file removed since the tree was read.
  */
 export type OutputFileRead =
-  | { kind: 'text'; text: string; size: number; truncated: boolean }
+  | { kind: 'text'; text: string; size: number; truncated: boolean; following: boolean; shownBytes: number }
   | { kind: 'image'; dataUrl: string; size: number }
   | { kind: 'none'; size: number }
   | { kind: 'missing' }
@@ -649,6 +649,8 @@ export interface TranscriptHit {
 
 export interface TranscriptSearchResult {
   ok: boolean
+  /** Local results only, although both sources were requested. */
+  dockerUnavailable?: boolean
   /** newest-looking first is meaningless here, so: most matches first */
   hits: TranscriptHit[]
   /** why ok=false: 'docker-missing' | 'no-volume' | 'timed-out' | a docker message */
