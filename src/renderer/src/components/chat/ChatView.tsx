@@ -1,11 +1,12 @@
 import React from 'react'
+import { Paperclip } from '@phosphor-icons/react/dist/csr/Paperclip'
+import { At } from '@phosphor-icons/react/dist/csr/At'
+import { ArrowUp } from '@phosphor-icons/react/dist/csr/ArrowUp'
 import type {
   ChatAnswer,
   ChatBlockingCard,
   ChatContextUsage,
   ChatEntry,
-  ChatEffort,
-  ChatModelOption,
   ChatQuestion,
   ChatSendMode,
   ChatShellOutput,
@@ -14,7 +15,8 @@ import type {
   Project,
   Session
 } from '@shared/types'
-import { DEFAULT_EFFORT, EFFORT_LEVELS, modelName, modelOptionLabel, sameModel } from '@shared/models'
+import { DEFAULT_EFFORT, modelName, sameModel } from '@shared/models'
+import { ModelPicker } from './ModelPicker'
 import { isHostProject } from '@shared/projects'
 import {
   AGENT_PANEL_MIN,
@@ -51,20 +53,8 @@ import { Md, Preview, clock as clockOf } from './Markdown'
 import { chipForNode, flattenTree, routeFile, type PendingChip } from './attach'
 import { selectionMarkdown } from './copy'
 
-// The chat window, built to `docs/redisign/Chat Terminal.html`: a 34px header of
-// readings, a log that fills the window, and a composer that is a raised panel
-// with a status line inside it.
-//
-// **The composer is no longer "only a box".** The earlier version had no send
-// button and no `⏎ send` hint on the argument that every affordance already had a
-// free home — Enter sends, Esc interrupts, Ctrl+V attaches. That argument is
-// sound about *capability* and wrong about *discoverability*: none of it is on
-// screen, so none of it is findable, and the model you are about to send
-// under was only readable by looking back up at the header. The footer row
-// carries all of it — the model on the left, `⏎ send · ⇧⏎ newline` and a
-// send button on the right — inside the box, which costs one line and no chrome
-// anywhere else. Attaching stays gesture-only (Ctrl+V, drag-drop, `@`), and Esc
-// is still taught on the live working row where it is the only thing that helps.
+// The header and composer follow the window's density. Keyboard, drop and
+// picker actions share the same attachment routing and completion handlers.
 
 /**
  * How long a second Esc still counts as the pair that opens the revert picker.
@@ -250,8 +240,6 @@ export const ChatView = React.memo(function ChatView({
   const interruptChat = useStore((s) => s.interruptChat)
   const rewindChat = useStore((s) => s.rewindChat)
   const answerChat = useStore((s) => s.answerChat)
-  const setChatModel = useStore((s) => s.setChatModel)
-  const setChatEffort = useStore((s) => s.setChatEffort)
   const loadEarlier = useStore((s) => s.loadEarlier)
   const loadBody = useStore((s) => s.loadBody)
   const loadSubagent = useStore((s) => s.loadSubagent)
@@ -287,8 +275,6 @@ export const ChatView = React.memo(function ChatView({
    * nothing left to complete.
    */
   const [pick, setPick] = React.useState<number | null>(null)
-  const [models, setModels] = React.useState<ChatModelOption[] | null>(null)
-  const [modelMenu, setModelMenu] = React.useState(false)
   /**
    * The revert picker: open, mid-flight, or holding a refusal to show. Local like
    * the draft, and for the same reason — nothing in it is worth surviving a
@@ -357,6 +343,8 @@ export const ChatView = React.memo(function ChatView({
   }, [composerInsert, takeComposerInsert])
 
   const inputRef = React.useRef<HTMLTextAreaElement>(null)
+  const fileInput = React.useRef<HTMLInputElement>(null)
+  const compact = useStore((s) => s.compact)
   const findInputRef = React.useRef<HTMLInputElement>(null)
   /** the view root — what the composer's height ceiling is measured against */
   const rootRef = React.useRef<HTMLDivElement>(null)
@@ -566,7 +554,7 @@ export const ChatView = React.memo(function ChatView({
     el.style.height = `${Math.min(cap, Math.max(COMPOSER_MIN_H, el.scrollHeight))}px`
   }, [zoom])
 
-  React.useLayoutEffect(fitComposer, [fitComposer, draft, visible])
+  React.useLayoutEffect(fitComposer, [fitComposer, draft, visible, compact])
 
   React.useEffect(() => {
     window.addEventListener('resize', fitComposer)
@@ -1340,6 +1328,18 @@ export const ChatView = React.memo(function ChatView({
     inputRef.current?.focus()
   }
 
+  // Drive the same completion menu as typing. Insert at the caret and keep
+  // any text after it intact when pickNode removes the temporary @ token.
+  const insertTrigger = (token: '/' | '@'): void => {
+    const el = inputRef.current
+    if (!el || (token === '/' && draft)) return
+    const at = el.selectionStart
+    const text = draft.slice(0, at) + token + draft.slice(at)
+    onDraft(text, at + 1)
+    el.focus()
+    requestAnimationFrame(() => el.setSelectionRange(at + 1, at + 1))
+  }
+
   const pickNode = (node: MountNode): void => {
     setChips((c) => [...c, chipForNode(node)])
     // The `@` token itself is dropped — you picked from the tree and never have
@@ -1383,23 +1383,6 @@ export const ChatView = React.memo(function ChatView({
     }
   }, [draft, commandToken])
 
-  const openModelMenu = async (): Promise<void> => {
-    const opening = !modelMenu
-    setModelMenu(opening)
-    if (!opening) return
-    // Asked again on every open, rather than once and kept.
-    //
-    // The first answer for a chat whose process has not finished spawning is the
-    // hardcoded fallback list — four bare aliases with no generation on them —
-    // and caching *that* pinned a menu with no Opus 5 in it for the life of the
-    // view, on exactly the sessions most likely to hit it: the ones in a project
-    // you have just created. Main caches the real answer per project, so a
-    // re-ask costs an IPC round trip and no docker call once one has landed.
-    //
-    // The previous list stays on screen while this resolves, so re-opening never
-    // flashes an empty menu.
-    setModels(await window.vivarium.chatModels(session.id))
-  }
 
   return (
     <div
@@ -1425,14 +1408,8 @@ export const ChatView = React.memo(function ChatView({
         flexDirection: 'column',
         background: CHAT.bg,
         color: CHAT.text,
-        // **The whole window is mono, and it is set once, here.** `body` is IBM
-        // Plex Sans and everything inherits from it, so one declaration on the
-        // root turns the log, the markdown, the composer and every control mono
-        // at once — including the textarea, which `input,button,textarea{font-
-        // family:inherit}` in GLOBAL_CSS already wires to its parent. The
-        // explicit `fontFamily: MONO` further down are now saying again what
-        // this says; they are left alone rather than swept, because each of them
-        // is also what stops a *future* wrapper from quietly restyling a chip.
+        // Tool output and metadata are mono. Prose and the composer opt
+        // into the interface face when the comfortable layout is selected.
         fontFamily: MONO,
         // Hidden rather than unmounted, like a terminal — but for a weaker
         // reason: nothing in a chat is unrecoverable, so terminals *must* stay
@@ -1449,32 +1426,12 @@ export const ChatView = React.memo(function ChatView({
       }}
     >
       <Header
+        onFind={openFind}
         session={session}
         project={project}
         workingFor={workingFor}
         onGoToChat={selectSession}
-        model={chat?.model ?? null}
         context={chat?.context ?? null}
-        live={!!chat?.open && !elsewhere}
-        onModelClick={() => {
-          // The window holding it decides what it runs on (see ChatService.setModel).
-          if (!elsewhere) void openModelMenu()
-        }}
-        onCloseModelMenu={() => setModelMenu(false)}
-        modelMenu={modelMenu}
-        models={models}
-        effort={chat?.effort ?? DEFAULT_EFFORT}
-        onPickModel={(m) => {
-          setModelMenu(false)
-          void setChatModel(session.id, m)
-        }}
-        onPickEffort={(e) => {
-          // The menu stays open. Picking an effort is a second decision about
-          // the same thing, routinely made right after the model — and on a live
-          // chat it sends a `/effort` turn, so closing would hide the one row
-          // that says it happened.
-          void setChatEffort(session.id, e)
-        }}
       />
 
       {/* Not a gutter row: the gutter is a timeline and a failed read is not an
@@ -1711,6 +1668,7 @@ export const ChatView = React.memo(function ChatView({
               <div
                 key={e.id}
                 className="vchat-row"
+                data-kind={e.kind}
                 data-row={e.id}
                 style={
                   e.id === activeHit
@@ -1752,7 +1710,18 @@ export const ChatView = React.memo(function ChatView({
                 color: CHAT.dim3
               }}
             >
-              Nothing said yet — ask something below.
+              <div className="chat-welcome">
+                <h2>Start a conversation</h2>
+                <p>Ask about {project.name}, reference a file with @ or choose a command.</p>
+                <div>
+                  {['Explain the project structure', 'Review the latest changes', 'Summarize the test setup'].map((idea) => (
+                    <button key={idea} disabled={!!draft} onClick={() => {
+                      setDraft(idea)
+                      inputRef.current?.focus()
+                    }}>{idea}</button>
+                  ))}
+                </div>
+              </div>
             </div>
           )}
           {/* The question card. It is the last row of the conversation rather
@@ -1857,7 +1826,7 @@ export const ChatView = React.memo(function ChatView({
         style={{
           flex: 'none',
           padding: `0 ${EDGE}px 18px`,
-          background: `linear-gradient(to top, ${CHAT.bg} 70%, ${CHAT.bg}00)`
+          background: `linear-gradient(to top, ${CHAT.bg} 70%, transparent)`
         }}
       >
         <div style={{ zoom, position: 'relative' }}>
@@ -1925,6 +1894,7 @@ export const ChatView = React.memo(function ChatView({
           {elsewhere && <HeldElsewhere sessionId={session.id} kind="chat" />}
 
           <div
+            className="composer"
             style={{
               // Hidden rather than unmounted: the draft is local to this view, and
               // a chat that moves here should find what was being typed before.
@@ -1935,8 +1905,8 @@ export const ChatView = React.memo(function ChatView({
               // into is the one edge in this window that is meant to be seen
               // without being looked for, which is what --border-strong is for.
               border: `1px solid ${focus ? 'var(--accent)' : CHAT.borderComposer}`,
-              borderRadius: CHAT.radiusCard,
-              boxShadow: '0 8px 30px -18px var(--shadow)',
+              borderRadius: compact ? CHAT.radiusCard : 15,
+              boxShadow: focus ? '0 0 0 3px var(--focus-soft)' : '0 8px 30px -18px var(--shadow)',
               transition: 'border-color .16s'
             }}
           >
@@ -1965,7 +1935,7 @@ export const ChatView = React.memo(function ChatView({
                 The alternative (a contenteditable composer) buys the same
                 pixel at the price of owning caret and paste behaviour by
                 hand. */}
-            <div style={{ position: 'relative' }}>
+            <div className="draft-field" style={{ position: 'relative' }}>
               {commandToken && (
                 <div
                   ref={overlayRef}
@@ -1999,6 +1969,7 @@ export const ChatView = React.memo(function ChatView({
               )}
               <textarea
                 ref={inputRef}
+                aria-label="Message"
                 rows={1}
                 value={draft}
                 onChange={(e) => onDraft(e.target.value, e.target.selectionStart)}
@@ -2059,25 +2030,24 @@ export const ChatView = React.memo(function ChatView({
               />
             </div>
 
-            {/* The status line. What you are about to send under, and how to send
-                it — both readings the header used to be the only home for.
-                The margin is 8, not the 12 it was: the outlined bypass chip that
-                led this line stood ~4px proud of its text, so its border was what
-                the eye measured the gap to. With the chip gone the first ink is
-                the bare model name, and 8 puts it where that border was. */}
-            <div style={{ display: 'flex', alignItems: 'center', gap: 12, marginTop: 8 }}>
-              <div
-                style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: 7,
-                  fontFamily: MONO,
-                  fontSize: TYPE.gutter,
-                  color: CHAT.dim3
-                }}
-              >
-                <span>{modelName(chat?.model ?? null)}</span>
-              </div>
+            <div className="composer-controls">
+              <input type="file" hidden multiple ref={fileInput} onChange={(e) => {
+                // Snapshot the list before resetting it, so the same file can be picked twice.
+                const files = Array.from(e.currentTarget.files ?? [])
+                e.currentTarget.value = ''
+                if (files.length) void addFiles(files)
+                inputRef.current?.focus()
+              }} />
+              <button className="compose-tool" aria-label="Attach files" title="Attach files" onClick={()=>fileInput.current?.click()}>
+                <Paperclip size={17} />
+              </button>
+              <button className="compose-tool" aria-label="Reference a file" title="Reference a project file (@)" onClick={()=>insertTrigger('@')}>
+                <At size={17} />
+              </button>
+              <button className="compose-tool" aria-label="Commands" disabled={!!draft || !chat?.commands.length}
+                title={draft ? 'Commands must start an empty prompt' : chat?.commands.length ? 'Commands (/)' : 'No commands reported by Claude yet'} onClick={()=>insertTrigger('/')}>/</button>
+              {visible && !elsewhere && <ModelPicker session={session} model={chat?.model ?? null}
+                effort={chat?.effort ?? DEFAULT_EFFORT} live={!!chat?.open}/>}
               <div
                 style={{
                   marginLeft: 'auto',
@@ -2086,7 +2056,7 @@ export const ChatView = React.memo(function ChatView({
                   gap: 14
                 }}
               >
-                <span style={{ fontFamily: MONO, fontSize: TYPE.gutter, color: CHAT.dim4 }}>
+                <span className="compose-hint" style={{ fontFamily: MONO, fontSize: TYPE.gutter, color: 'var(--muted)' }}>
                   {composerHint(working, busySend, draft)}
                 </span>
                 {/* Mirrors Enter, and the only reason it exists is that Enter is
@@ -2175,7 +2145,7 @@ function placeholderFor(open: boolean, blocking: boolean, working: boolean, mode
   if (!open) return 'Connecting…'
   if (blocking) return mode === 'interject' ? 'Answer above, or add to this turn…' : 'Answer above, or queue a follow-up…'
   if (working) return mode === 'interject' ? 'Type to add to this turn…' : 'Type to queue a follow-up…'
-  return 'Ask, or paste an image with Ctrl+V…'
+  return 'Message Claude…'
 }
 
 /** How a send that is not a plain send is named, in the hint, the button and the menu. */
@@ -2281,7 +2251,7 @@ function SendControl({
           cursor: canSend ? 'pointer' : 'default'
         }}
       >
-        {face}
+        <span className="send-face">{face} <ArrowUp size={13} weight="bold"/></span>
       </button>
       <button
         onClick={() => setOpen((o) => !o)}
@@ -2391,89 +2361,23 @@ function SendControl({
 }
 
 // ---- chrome ---------------------------------------------------------------
-/**
- * Readings and one control, all on one 52px line: the session name and its
- * project on the left, then the context meter and the model chip on the right.
- *
- * The context reading is three sights of one number — `41.2k / 200k`, a bar, and
- * the percentage the bar's tint is keyed to — because the header is glanced at
- * rather than read: the numbers answer "how much room is left" exactly, the bar
- * answers it in a shape, and the percentage is the one both of the others are
- * approximating. The bar alone is what shipped first and it was unreadable, at
- * 3px against a 1px rule with no scale beside it. It is still not clickable: a
- * click sending /context was genuinely cheap, but it would make a header click
- * *write to the transcript*, which nothing else in the header does.
- *
- * The model chip carries a liveness dot, and that dot is the only green in the
- * chat. It means the CLI process is up — the same fact the app's running
- * indicator means elsewhere, so the colour is not overloaded, it is reused.
- */
+// Keep context usage in the header. Model and effort apply to the next prompt.
 function Header({
+  onFind,
   session,
   project,
   workingFor,
   onGoToChat,
-  model,
-  context,
-  live,
-  onModelClick,
-  onCloseModelMenu,
-  modelMenu,
-  models,
-  effort,
-  onPickModel,
-  onPickEffort
+  context
 }: {
+  onFind: () => void
   session: Session
   project: Project
   /** the chat whose brief this one's running turn is answering, if any */
   workingFor: string | null
   onGoToChat: (chatId: string) => void
-  model: string | null
   context: ChatContextUsage | null
-  /** the chat's process is running — what the dot on the model chip reports */
-  live: boolean
-  onModelClick: () => void
-  onCloseModelMenu: () => void
-  modelMenu: boolean
-  models: ChatModelOption[] | null
-  /** the level this chat is set to — always one, never "whatever the CLI does" */
-  effort: ChatEffort
-  onPickModel: (m: string) => void
-  onPickEffort: (e: ChatEffort) => void
 }): React.ReactElement {
-  /**
-   * The effort levels the model in force takes, weakest first.
-   *
-   * Matched the same way the tick in the list is matched — on the alias *or* on
-   * the resolved id, because the chip shows whichever the CLI last reported.
-   * When nothing matches it falls back to the union of what the models offer,
-   * and that is not a guess dressed up as a reading: it is the case of a chat
-   * that has not run a turn yet, where `model` is still null and the levels are
-   * the same five for every model the CLI lists. Showing "not supported" there
-   * would be the invention.
-   *
-   * Ordered by `EFFORT_LEVELS` rather than by arrival, so the row always reads
-   * low → max whatever order the CLI listed them in.
-   */
-  const effortLevels = React.useMemo<ChatEffort[]>(() => {
-    if (!models) return []
-    const picked = models.find((m) => model !== null && (m.value === model || m.detail === model))
-    const found = new Set<ChatEffort>(
-      picked ? (picked.effortLevels ?? []) : models.flatMap((m) => m.effortLevels ?? [])
-    )
-    return EFFORT_LEVELS.filter((l) => found.has(l))
-  }, [models, model])
-
-  /**
-   * How much the header has room for: 2 is everything, 1 has lost the token
-   * count and the project, 0 has lost the bar as well.
-   *
-   * Measured rather than a container query. `container-type` adds layout
-   * containment, which would turn this row into the containing block for the
-   * model menu's `position: fixed` backdrop and shrink it to the row. A step, not
-   * a width, so a dragged panel re-renders this only when a threshold is crossed.
-   */
   const headRef = React.useRef<HTMLDivElement>(null)
   const [room, setRoom] = React.useState(2)
   React.useEffect(() => {
@@ -2500,12 +2404,8 @@ function Header({
       ref={headRef}
       style={{
         flex: 'none',
-        // 34, which is `TerminalHost`'s header to the pixel. The two headers
-        // occupy the same strip of the window and you switch between them with
-        // one click in the sidebar — at 52 the whole page jumped 18px on every
-        // switch, and the chat's row was the one that looked wrong, because
-        // there is nothing in it a terminal's row does not also carry.
-        height: 34,
+        // Keep the terminal and chat headers aligned in both densities.
+        height: 'var(--section)',
         display: 'flex',
         alignItems: 'center',
         gap: 12,
@@ -2525,8 +2425,9 @@ function Header({
           title={session.name}
           style={{
             minWidth: 0,
-            fontFamily: MONO,
-            fontSize: 12.5,
+            fontFamily: 'var(--ui)',
+            fontSize: 14,
+            fontWeight: 600,
             color: CHAT.text,
             whiteSpace: 'nowrap',
             overflow: 'hidden',
@@ -2553,6 +2454,8 @@ function Header({
         )}
       </div>
 
+      {room > 0 && <button className="compose-tool" title="Find in conversation (Ctrl+F)" aria-label="Find in conversation"
+        onClick={onFind}><Search size={15}/></button>}
       <div style={{ flex: 'none', display: 'flex', alignItems: 'center', gap: 16, whiteSpace: 'nowrap' }}>
         <div
           title={contextTitle}
@@ -2610,215 +2513,6 @@ function Header({
           </span>
         </div>
 
-        {/* No mode toggle: every chat runs in bypassPermissions, so there is
-            nothing to pick and nothing a chip could report that is not always
-            true. A CLI that comes up in some other mode says so in the log
-            instead (see ChatService.init). */}
-        {/* Anchored to the button it belongs to, not to the header's right edge. */}
-        <div style={{ position: 'relative' }}>
-          <button
-            onClick={onModelClick}
-            title={model ? `Model: ${model}` : 'The CLI has not reported a model yet'}
-            style={{
-              display: 'flex',
-              alignItems: 'center',
-              gap: 6,
-              // Sized to the 34px header: every control in this row clears it
-              // with a little air, so nothing has to be clipped or centred by eye.
-              // Outlined and unfilled — the model is a reading, not a state, so
-              // it gets --fg rather than a hue.
-              padding: '2px 8px',
-              background: 'transparent',
-              border: '1px solid var(--border-strong)',
-              borderRadius: CHAT.radius,
-              color: CHAT.model,
-              fontFamily: MONO,
-              fontSize: TYPE.gutter,
-              cursor: 'pointer',
-              transition: 'border-color .14s'
-            }}
-          >
-            <span
-              title={live ? 'The CLI process is running' : 'No process — the chat is not open'}
-              style={{
-                width: 6,
-                height: 6,
-                flex: 'none',
-                borderRadius: '50%',
-                background: live ? CHAT.live : CHAT.dim4
-              }}
-            />
-            <span>{modelName(model)}</span>
-            {/* Always shown, because there is always a level: a chat nobody
-                has set one on is still *launched* with `--effort`, so this
-                names what the process was given rather than a guess at what
-                the CLI would have done (see DEFAULT_EFFORT). Dimmer than the
-                model, because it qualifies it rather than competing. */}
-            <span style={{ color: CHAT.dim3 }}>· {effort}</span>
-            <span style={{ color: CHAT.dim3, fontSize: 9 }}>{modelMenu ? '▲' : '▼'}</span>
-          </button>
-
-          {modelMenu && (
-            <>
-              {/* Click-anywhere-else closes it. A menu you can only dismiss by
-                  re-pressing its own button is half of "looks broken". */}
-              <div onMouseDown={onCloseModelMenu} style={{ position: 'fixed', inset: 0, zIndex: 19 }} />
-              <div
-                style={{
-                  position: 'absolute',
-                  top: 34,
-                  right: 0,
-                  zIndex: 20,
-                  background: CHAT.card,
-                  border: `1px solid ${CHAT.border}`,
-                  borderRadius: CHAT.radiusCard,
-                  boxShadow: '0 18px 44px -16px var(--shadow)',
-                  minWidth: 232,
-                  // The list scrolls; the popover does not. The effort row below
-                  // it is a footer and has to stay put — scrolling it away with
-                  // the models is how a control ends up unreachable on a CLI
-                  // that reports a dozen of them.
-                  maxHeight: 340,
-                  display: 'flex',
-                  flexDirection: 'column',
-                  overflow: 'hidden',
-                  animation: 'vpop .12s ease-out'
-                }}
-              >
-                <div style={{ overflowY: 'auto', minHeight: 0 }}>
-                  {models === null && (
-                    <div style={{ padding: '9px 12px', fontSize: 11.5, fontFamily: MONO, color: CHAT.dim3 }}>
-                      loading…
-                    </div>
-                  )}
-                  {models?.map((m) => {
-                    // The tick follows the *pick* — `Session.model`, the alias
-                    // this chat was set to — and only falls back to matching the
-                    // reported id when nothing was ever picked. Matching the
-                    // resolved id first lit two rows at once whenever two aliases
-                    // resolve to the same model (`default` and `sonnet` both being
-                    // Sonnet 5), which reads as the picker not knowing either.
-                    const on = session.model
-                      ? m.value === session.model
-                      : model !== null && (m.value === model || m.detail === model)
-                    const off = !!m.disabled
-                    return (
-                      <button
-                        key={m.value}
-                        disabled={off}
-                        onClick={() => onPickModel(m.value)}
-                        title={m.disabled ?? m.detail ?? m.value}
-                        style={{
-                          display: 'flex',
-                          alignItems: 'baseline',
-                          gap: 9,
-                          width: '100%',
-                          textAlign: 'left',
-                          border: 0,
-                          borderLeft: `2px solid ${on ? CHAT.model : 'transparent'}`,
-                          background: on ? CHAT.hover : 'transparent',
-                          color: on ? CHAT.text : off ? CHAT.dim3 : CHAT.prose,
-                          fontSize: 12.5,
-                          padding: '8px 12px',
-                          cursor: off ? 'default' : 'pointer'
-                        }}
-                      >
-                        {/* Derived from the *resolved* id where there is one:
-                            `list_models` labels the aliases `Opus` / `Sonnet`,
-                            which names the family and hides the generation — the
-                            one thing you open this menu to choose between. */}
-                        <span style={{ flex: 'none' }}>
-                          {modelOptionLabel(m.value, m.label, m.detail)}
-                        </span>
-                        {/* A disabled row's subtitle is the reason instead of the
-                            id: its id is a placeholder, and the reason is the one
-                            thing worth reading on it — it names the update. */}
-                        {(m.disabled ?? m.detail) && (
-                          <span
-                            style={{
-                              fontFamily: off ? undefined : MONO,
-                              fontSize: 11.5,
-                              color: CHAT.dim3,
-                              overflow: 'hidden',
-                              textOverflow: 'ellipsis',
-                              whiteSpace: 'nowrap'
-                            }}
-                          >
-                            {m.disabled ?? m.detail}
-                          </span>
-                        )}
-                      </button>
-                    )
-                  })}
-                </div>
-                {/* Effort, under the models and inside the same popover, because
-                    it is a property *of* the model rather than a fourth chip in
-                    a 34px header — and because the CLI pairs them the same way,
-                    reporting the levels a model takes as a field of that model.
-                    Only the picked model's levels are offered: `list_models` is
-                    the authority on which take one at all, so a model that
-                    reports none shows the line that says so instead of five
-                    buttons that would do nothing. */}
-                {models !== null && (
-                  <div
-                    style={{
-                      flex: 'none',
-                      borderTop: `1px solid ${CHAT.border}`,
-                      padding: '8px 12px 9px'
-                    }}
-                  >
-                    <div
-                      style={{
-                        fontFamily: MONO,
-                        fontSize: 11.5,
-                        color: CHAT.dim3,
-                        marginBottom: 6
-                      }}
-                      title="How hard the model thinks. Applied with --effort at the next launch, and with a /effort turn on a chat that is already running."
-                    >
-                      effort
-                    </div>
-                    {effortLevels.length === 0 ? (
-                      <div style={{ fontFamily: MONO, fontSize: 11.5, color: CHAT.dim4 }}>
-                        not supported by this model
-                      </div>
-                    ) : (
-                      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5 }}>
-                        {effortLevels.map((lvl) => {
-                          const on = effort === lvl
-                          return (
-                            <button
-                              key={lvl}
-                              onClick={() => onPickEffort(lvl)}
-                              // Outlined, never filled: a filled chip is a
-                              // heavier mark than a reading deserves, and
-                              // outlined, the state differs by hue, weight and
-                              // edge at once rather than by reading the word.
-                              style={{
-                                padding: '2px 8px',
-                                border: `1px solid ${on ? CHAT.model : CHAT.border}`,
-                                borderRadius: CHAT.radius,
-                                background: 'transparent',
-                                color: on ? CHAT.text : CHAT.dim2,
-                                fontFamily: MONO,
-                                fontSize: TYPE.gutter,
-                                fontWeight: on ? 500 : 400,
-                                cursor: 'pointer',
-                                transition: '.14s'
-                              }}
-                            >
-                              {lvl}
-                            </button>
-                          )
-                        })}
-                      </div>
-                    )}
-                  </div>
-                )}
-              </div>
-            </>
-          )}
-        </div>
       </div>
     </div>
   )
@@ -2868,8 +2562,8 @@ type ShellEntry = Extract<ChatEntry, { kind: 'shell' }>
  * room and the tooltip keeps all of it. The project name goes with the token
  * count: the sidebar is already showing it.
  */
-const HEADER_FULL_WIDTH = 640
-const HEADER_BAR_WIDTH = 480
+const HEADER_FULL_WIDTH = 530
+const HEADER_BAR_WIDTH = 360
 
 /**
  * What the agent panel always leaves the log, however far it is dragged. About

@@ -12,9 +12,9 @@ export type { ThemeName }
  * **The palette, one column per theme. Every colour in this app is one of these
  * values, and this file is the only place any of them is written down.**
  *
- * `MIDNIGHT` below is both the default theme *and* the schema: `Tokens` is
+ * `MIDNIGHT` below defines the schema: `Tokens` is
  * derived from its keys, so a theme that forgets a token does not compile. That
- * is the whole safety story for adding a fourth — there is no "falls back to
+ * is the whole safety story for adding a theme — there is no "falls back to
  * midnight" path, because a missing custom property does not fall back, it
  * renders as nothing at all.
  *
@@ -210,6 +210,46 @@ const MIDNIGHT = {
 /** Every token a theme must supply. Derived from `MIDNIGHT`, so it cannot drift. */
 export type Tokens = Record<keyof typeof MIDNIGHT, string>
 
+// Grove takes the dark syntax palette as its base. Keep the warm agent hue
+// distinct from the mint used for actions and the blue used for user turns.
+const GROVE: Tokens = {
+  ...MIDNIGHT,
+  bg: THEME_BG.grove,
+  panel: '#151f21',
+  card: '#1e2c2e',
+  card2: '#192527',
+  border: '#253537',
+  'border-strong': '#364a4e',
+  input: '#10191a',
+  fg: '#e5eeec',
+  muted: '#a5b8b8',
+  dim: '#829899',
+  track: '#304144',
+  accent: '#76dfbc',
+  'accent-fg': '#102920',
+  accent2: '#ffac81',
+  'accent2-soft': 'rgba(255,172,129,.12)',
+  sel: '#213436',
+  ok: '#6bd6a7',
+  'ok-soft': 'rgba(107,214,167,.12)',
+  str: '#eac18a',
+  warn: '#f1bb73',
+  cmd: '#ffaf88',
+  send: '#76dfbc',
+  'send-fg': '#102920',
+  'role-you': '#89c8ef',
+  'role-agent': '#c5acf5',
+  'you-soft': 'rgba(137,200,239,.085)',
+  'hover-lift': 'brightness(1.13)',
+  focus: '#79d9be',
+  'focus-soft': 'rgba(118,223,188,.18)',
+  selection: 'rgba(118,223,188,.26)',
+  'code-comment': '#869a9f',
+  'code-punct': '#a5b8b8',
+  'code-ins': '#72d8aa',
+  'code-del': '#ff907e'
+}
+
 /** Neutral carbon with an amber action colour. Nothing in it is blue. */
 const GRAPHITE: Tokens = {
   bg: THEME_BG.graphite,
@@ -289,8 +329,8 @@ const PAPER: Tokens = {
   'border-strong': '#c9c2b1',
   input: '#fff',
   fg: '#2c2b26',
-  muted: '#78736a',
-  dim: '#9a9488',
+  muted: '#666158',
+  dim: '#817c70',
   find: 'rgba(154,91,28,.26)',
   // Down, not up. Everything here is already near white; lifting it has
   // nowhere to go but pure white, taking the border with it.
@@ -302,7 +342,7 @@ const PAPER: Tokens = {
   accent2: '#b5451b',
   'accent2-soft': 'rgba(181,69,27,.10)',
   sel: '#e5dfd0',
-  ok: '#3f8f4f',
+  ok: '#2c713c',
   str: '#9a5b1c',
   cmd: '#b5451b',
   send: '#b5451b',
@@ -319,7 +359,7 @@ const PAPER: Tokens = {
   'danger-soft': 'rgba(179,38,30,.10)',
   'danger-fg': '#fffaf7',
   warn: '#9a5b1c',
-  'ok-soft': 'rgba(63,143,79,.12)',
+  'ok-soft': 'rgba(44,113,60,.12)',
   // Inverted, and this is the whole reason the token exists: `--accent2` is a
   // dark rust here, so a tick drawn on it is near white.
   'on-accent2': '#fffaf7',
@@ -353,7 +393,7 @@ const PAPER: Tokens = {
 /**
  * The Windows console "Campbell" ANSI palette — what makes coloured program
  * output (PSReadLine, git, ls, npm) render the way it does in a real Windows
- * terminal instead of in xterm's washed-out defaults. Shared by both dark
+ * terminal instead of in xterm's washed-out defaults. Shared by the dark
  * themes; `paper` needs its own, below.
  */
 const CAMPBELL = {
@@ -431,6 +471,7 @@ export interface Theme {
 
 /** In switcher order, which is also cycle order for the keyboard shortcut. */
 export const THEMES: Theme[] = [
+  { name: 'grove', label: 'Grove', swatch: GROVE.accent, scheme: 'dark', ansi: CAMPBELL, tokens: GROVE },
   { name: 'midnight', label: 'Midnight', swatch: '#2f5fd0', scheme: 'dark', ansi: CAMPBELL, tokens: MIDNIGHT },
   { name: 'graphite', label: 'Graphite', swatch: '#b8792b', scheme: 'dark', ansi: CAMPBELL, tokens: GRAPHITE },
   { name: 'paper', label: 'Paper', swatch: '#f2eee3', scheme: 'light', ansi: ANSI_LIGHT, tokens: PAPER }
@@ -506,11 +547,11 @@ const vars = (t: Tokens): string =>
  * Every theme as a CSS block: the default on bare `:root`, the rest behind
  * `[data-theme]`.
  *
- * Midnight is emitted **twice** — once unqualified and once under its own
+ * The default is emitted **twice** — once unqualified and once under its own
  * attribute — and the duplicate is not redundant. `:root` alone would be beaten
  * by nothing, but a future theme block placed after it wins on document order
- * for any token it also sets; giving midnight a selector of the same specificity
- * as its siblings means the three are decided by which attribute is on the
+ * for any token it also sets; giving it a selector of the same specificity
+ * as its siblings means the colours are decided by which attribute is on the
  * element and never by which was written last.
  */
 const THEME_CSS = THEMES.map(
@@ -523,7 +564,7 @@ const THEME_CSS = THEMES.map(
  * as it is on carbon, so these sit outside the per-theme blocks — one place to
  * change, and no way for two themes to disagree about how round a button is.
  */
-const SHAPE_VARS = '--radius:6px;--radius-sm:4px'
+const SHAPE_VARS = '--radius:10px;--radius-sm:6px'
 
 // The app's own chrome. `GLOBAL_CSS` — what actually gets injected — is this
 // plus the handful of chat rules at the bottom of the file, which are down there
@@ -531,7 +572,7 @@ const SHAPE_VARS = '--radius:6px;--radius-sm:4px'
 // that would then drift from it silently.
 //
 /**
- * The one type face in the app — chrome, terminals, paths, versions, transcripts.
+ * The fixed-width face for terminals, paths, versions and code.
  * It used to be spelled out inline in ~20 components, which is why swapping the
  * face meant touching all of them; import this instead.
  *
@@ -554,12 +595,12 @@ const APP_CSS = `
   :root{${SHAPE_VARS}}
   ${THEME_CSS}
   html,body,#root{margin:0;padding:0;height:100%;background:var(--bg)}
-  /* Mono everywhere, and the 12.5px base every other size in the app is set
-     relative to. This is a tool for reading paths, container ids, model names,
-     branch names and transcripts — there is no prose surface in it long enough
-     to want a text face, and the sans one that used to be here meant the
-     sidebar and the terminal beside it disagreed about how wide a character is. */
-  body{font-family:${MONO};font-size:12.5px;color:var(--fg)}
+  :root{--ui:'IBM Plex Sans','Segoe UI',sans-serif;--mono:${MONO};--row:34px;--section:42px;
+    --hint:color-mix(in srgb,var(--muted) 75%,var(--fg));--tint:color-mix(in srgb,var(--accent) 12%,transparent)}
+  [data-density=compact]{--ui:var(--mono);--row:28px;--section:34px}
+  body{font-family:var(--ui);font-size:13px;color:var(--fg);accent-color:var(--accent)}
+  input::placeholder,textarea::placeholder{color:var(--muted)}
+  code,pre,kbd{font-family:var(--mono)}
   ::selection{background:var(--selection)}
   /* **The theme swap is one crossfade of the whole window, never a transition per
      element.** See \`crossfadeTheme\`. This used to be
@@ -599,8 +640,6 @@ const APP_CSS = `
   .quick-option:hover{background:var(--card2)}
   /* Keep the native window controls on screen with both usage limits, a
      version update and a second window's instance number all present. */
-  @media(max-width:1240px){.title-extra{display:none}}
-  @media(max-width:1100px){.title-quick{display:none}}
   @media(max-width:985px){.title-meter,.title-upgrade{display:none!important}}
   @media(prefers-reduced-motion:reduce){
     *,*::before,*::after{
@@ -740,7 +779,7 @@ export const CHAT = {
   /**
    * a background command — the same three places a subagent has. The "process
    * is up" green under a second name rather than a new hue: a shell is a
-   * process that is up, and a new token would need a value in all three themes.
+   * process that is up, and a new token would need a value in all four themes.
    */
   shell: 'var(--ok)',
   /** plan / question — the "hold on" register */
@@ -902,7 +941,7 @@ export const GLOBAL_CSS = `${APP_CSS}
  * Two sizes and no more, which is the whole scale: **12.5 is the app's base**
  * and everything that is a label rather than a message is **11.5**. The five
  * steps this used to have (13.5/11/10.5/11.5) were four different ways of saying
- * "smaller than the prose" in a window that is one face throughout, and at mono
+ * "smaller than the prose" in compact mode, and at mono
  * metrics the half-point between them was invisible anyway.
  */
 export const CHAT_TEXT = {

@@ -2,9 +2,9 @@ import React from 'react'
 import type { Project, Session } from '@shared/types'
 import { isHostProject } from '@shared/projects'
 import { useStore } from '../state/store'
-import { ACCENT, MONO, SESSION_TYPES, typeLabel } from '../theme'
+import { ACCENT, MONO, typeLabel } from '../theme'
 import { TypeIcon } from './Icons'
-import { Logo } from './Logo'
+import { Workspace } from './Workspace'
 import { Elapsed, formatElapsed } from './Elapsed'
 import { HeldElsewhere } from './HeldElsewhere'
 import { TerminalView } from './TerminalView'
@@ -143,7 +143,7 @@ export function TerminalHost(): React.ReactElement {
         <div
           style={{
             flex: 'none',
-            height: 34,
+            height: 'var(--section)',
             display: 'flex',
             alignItems: 'center',
             gap: 9,
@@ -164,13 +164,13 @@ export function TerminalHost(): React.ReactElement {
           >
             <TypeIcon type={sel.session.type} size={14} />
           </span>
-          {/* Ellipsised rather than wrapped: this row is 34px tall and the Output
+          {/* Ellipsised rather than wrapped: the Output
               panel can leave it 320 wide. */}
           <span
             style={{
               minWidth: 0,
-              fontSize: 12.5,
-              fontWeight: 500,
+              fontSize: 14,
+              fontWeight: 600,
               color: 'var(--fg)',
               whiteSpace: 'nowrap',
               overflow: 'hidden',
@@ -208,7 +208,7 @@ export function TerminalHost(): React.ReactElement {
       )}
 
       {/* Terminal body — one persistent xterm per live session. It renders even
-          with nothing selected, and the empty state sits *over* it: the views in
+          with nothing selected, and Overview sits above it. The views in
           here are what open the ptys, so a body that only existed once something
           was selected would mean nothing ever came up on its own. Hidden terminals use
           visibility:hidden, which keeps their layout, so they still fit correctly
@@ -263,7 +263,7 @@ export function TerminalHost(): React.ReactElement {
             <HeldElsewhere sessionId={sel.session.id} kind="agent" />
           </div>
         )}
-        {!sel && <EmptyState />}
+        {!sel && <Workspace />}
       </div>
     </div>
   )
@@ -346,62 +346,6 @@ function StoppedPlaceholder({
       >
         {starting ? 'Starting…' : 'Start container'}
       </button>
-    </div>
-  )
-}
-
-// Shown when no session is selected. Absolutely positioned like
-// StoppedPlaceholder, because the terminal body underneath it is always rendered
-// now — the hidden views in there are what bring sessions live (see TerminalHost).
-function EmptyState(): React.ReactElement {
-  return (
-    <div
-      style={{
-        position: 'absolute',
-        inset: 0,
-        display: 'flex',
-        flexDirection: 'column',
-        alignItems: 'center',
-        justifyContent: 'center',
-        gap: 20,
-        padding: 40,
-        textAlign: 'center',
-        background: 'var(--bg)'
-      }}
-    >
-      <Logo size={76} />
-      <div style={{ display: 'flex', flexDirection: 'column', gap: 8, alignItems: 'center' }}>
-        <div style={{ fontSize: 15, fontWeight: 600, letterSpacing: '.2px', color: 'var(--fg)' }}>
-          Vivarium
-        </div>
-        <div style={{ fontSize: 12.5, color: 'var(--muted)', maxWidth: 360, lineHeight: 1.55 }}>
-          Select a session on the left to open its terminal — or add one to a project to get
-          started.
-        </div>
-      </div>
-      {/* the three kinds with their glyphs — this doubles as the legend for the
-          icons that show up in the sidebar */}
-      <div style={{ display: 'flex', gap: 8, alignItems: 'center', marginTop: 4 }}>
-        {SESSION_TYPES.map((t) => (
-          <span
-            key={t.type}
-            style={{
-              display: 'flex',
-              alignItems: 'center',
-              gap: 6,
-              border: '1px solid var(--border)',
-              padding: '3px 9px',
-              fontSize: 11.5,
-              color: 'var(--muted)'
-            }}
-          >
-            <span style={{ display: 'flex', color: t.accent }}>
-              <TypeIcon type={t.type} size={13} />
-            </span>
-            {typeLabel(t.type)}
-          </span>
-        ))}
-      </div>
     </div>
   )
 }

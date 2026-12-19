@@ -11,7 +11,8 @@ import { PanelBtn } from './ui'
 /** The width it opens at until someone drags it. The agent panel's, on purpose. */
 const OUTPUT_WIDTH = 440
 /** What the panel always leaves the chat or terminal beside it. */
-const OUTPUT_MAIN_MIN = 320
+const OUTPUT_MAIN_MIN = 350
+export const OUTPUT_MIN_SPACE = OUTPUT_MAIN_MIN + AGENT_PANEL_MIN
 /** How long the line at the foot of the panel stays. */
 const NOTICE_MS = 4000
 
@@ -31,11 +32,10 @@ const NOTICE_MS = 4000
  * `vchat` puts it under the chat's hover and radius rules, and is what `Md` in
  * the preview needs to look the way it does in the log.
  */
-export function OutputPanel(): React.ReactElement {
+export function OutputPanel({ sidebar }: { sidebar: number }): React.ReactElement {
   const folder = useStore((s) => s.config.sharedOutputFolder)
   const preview = useStore((s) => s.outputPreview)
   const dragged = useStore((s) => s.outputPanelWidth)
-  const sidebar = useStore((s) => (s.sidebarCollapsed ? 0 : s.sidebarWidth))
   const notice = useStore((s) => s.outputNotice)
   const setWidth = useStore((s) => s.setOutputPanelWidth)
   const setNotice = useStore((s) => s.setOutputNotice)

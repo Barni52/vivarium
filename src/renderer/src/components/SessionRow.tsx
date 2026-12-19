@@ -1,4 +1,5 @@
 import React from 'react'
+import { Star } from '@phosphor-icons/react/dist/csr/Star'
 import type { Project, Session } from '@shared/types'
 import { modelName } from '@shared/models'
 import { canMoveSession } from '@shared/projects'
@@ -46,6 +47,8 @@ export function SessionRow({ project, session }: { project: Project; session: Se
     session.type === 'chat' ? (s.chats[session.id]?.model ?? session.model ?? null) : null
   )
   const select = useStore((s) => s.select)
+  const starred = useStore((s) => s.starred.includes(session.id))
+  const toggleStar = useStore((s) => s.toggleStar)
   const startRename = useStore((s) => s.startRename)
   const retitleChat = useStore((s) => s.retitleChat)
   const setEditDraft = useStore((s) => s.setEditDraft)
@@ -71,6 +74,11 @@ export function SessionRow({ project, session }: { project: Project; session: Se
     e.preventDefault()
     e.stopPropagation()
     openContextMenu(e.clientX, e.clientY, [
+      {
+        label: starred ? 'Unstar session' : 'Star session',
+        icon: <Star size={14} weight={starred ? 'fill' : 'regular'} />,
+        onSelect: () => toggleStar(session.id)
+      },
       {
         label: 'Rename',
         icon: <Pencil size={13} />,
@@ -184,11 +192,8 @@ export function SessionRow({ project, session }: { project: Project; session: Se
   // has done rather than how long you have been away from your desk.
   const until = waiting ? waitingSince : undefined
 
-  // One token for both. The palette gives hover and selected the same fill on
-  // purpose — what tells them apart is the 3px accent bar and the brighter name,
-  // which is a difference you can see without moving the mouse away to check.
-  const bg = selected || hover ? 'var(--sel)' : 'transparent'
-  const nameColor = selected ? 'var(--fg)' : 'var(--muted)'
+  const bg = selected ? 'var(--tint)' : hover ? 'var(--sel)' : 'transparent'
+  const nameColor = selected || hover ? 'var(--fg)' : 'var(--hint)'
 
   // state dot (shown when not hovering / not editing)
   // A working agent doesn't use this dot at all — it renders ThinkingDots in
@@ -260,6 +265,20 @@ export function SessionRow({ project, session }: { project: Project; session: Se
         setDropTarget(null)
       }}
       onContextMenu={showMenu}
+      className="sidebar-session"
+      data-nav=""
+      role="button"
+      aria-label={session.name}
+      aria-current={selected ? 'page' : undefined}
+      tabIndex={editing ? -1 : 0}
+      onKeyDown={(e) => {
+        if (e.target !== e.currentTarget || editing) return
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault()
+          select(session.id)
+        }
+        if (e.key === 'F2') startRename(session.id, session.name)
+      }}
       onClick={() => select(session.id)}
       onMouseEnter={() => setHover(true)}
       onMouseLeave={() => setHover(false)}
@@ -267,7 +286,8 @@ export function SessionRow({ project, session }: { project: Project; session: Se
         display: 'flex',
         alignItems: 'center',
         gap: 8,
-        height: 30,
+        height: 'var(--row)',
+        borderRadius: 'var(--radius-sm)',
         // The 10 here is half of the 30px indent — the rail in ProjectRow is the
         // other 20. Changing either without the other moves the session glyphs
         // off the step they are meant to sit on.
@@ -320,6 +340,7 @@ export function SessionRow({ project, session }: { project: Project; session: Se
         />
       ) : (
         <span
+          title={model ? `${session.name} · ${modelName(model)}` : session.name}
           style={{
             flex: 1,
             // `minWidth: 0` is what makes the ellipsis real. A flex item's
@@ -327,7 +348,8 @@ export function SessionRow({ project, session }: { project: Project; session: Se
             // session name pushes the row wider than the sidebar instead of
             // truncating, and `textOverflow` never fires.
             minWidth: 0,
-            fontSize: 12.5,
+            fontSize: 13,
+            fontWeight: selected ? 600 : 400,
             color: nameColor,
             overflow: 'hidden',
             textOverflow: 'ellipsis',
@@ -338,6 +360,9 @@ export function SessionRow({ project, session }: { project: Project; session: Se
         </span>
       )}
 
+      {starred && (
+        <Star size={12} weight="fill" color="var(--warn)" style={{ flex: 'none', display: hover || editing ? 'none' : undefined }} />
+      )}
       {/* Both groups stay mounted and only `display` swaps them, on purpose. Entering
           the row over the status slot used to unmount the very span under the
           cursor; Chromium keeps reporting boundary events against that detached
@@ -369,11 +394,10 @@ export function SessionRow({ project, session }: { project: Project; session: Se
       </div>
 
       <span style={{ display: hover || editing ? 'none' : 'contents' }}>
-        {/* The model, quiet and in front of every status slot, so the name is what
-            gives way when the sidebar is narrow. Hidden on hover with the status,
-            because the rename and kill buttons take that room. */}
+        {/* The full model remains in the name tooltip on narrow sidebars. */}
         {model && (
           <span
+            className="sidebar-model"
             title={`Model: ${model}`}
             style={{
               flex: 'none',

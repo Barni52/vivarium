@@ -85,9 +85,9 @@ renderer's `localStorage`.
 
 `src/renderer/src/` — React + zustand + xterm; `state/store.ts` is the single store for UI state.
 
-- `theme.ts` — **the whole palette, three themes wide**, plus `SESSION_TYPES` (the one place type
+- `theme.ts` — **the whole palette, four themes wide**, plus `SESSION_TYPES` (the one place type
   wording, hue and popover geometry live, with `TypeIcon` so types never depend on colour alone).
-  `MIDNIGHT` is both the default and the schema — `Tokens` derives from its keys, so a theme that
+  `GROVE` is the default. `Tokens` derives from the keys of `MIDNIGHT`, so a theme that
   forgets a token does not compile, and there is no fallback because a missing custom property
   renders as nothing. `CHAT` / `CODE` are now **names for `var(--x)`, not a second palette**; they
   survive so the log can say "the page", "an inset card", "the fourth grey" instead of spelling a
@@ -136,7 +136,7 @@ longer holds, because an agent's delete gets no `confirmKill` to do it.
   Vivarium's, and the same on every theme) and `Logo.tsx` (brand artwork, the same paint as
   `build/icon.svg`, which Windows draws in the taskbar knowing nothing about themes). A grep for
   `#[0-9a-f]{3,8}` outside those two files should come back empty.
-- **Three themes — midnight (default), graphite, paper — and every token is defined by all three.**
+- **Four themes — grove (default), midnight, graphite, paper — each supplies every token.**
   Values live in `renderer/theme.ts`; `Tokens` is derived from `MIDNIGHT`'s keys so an incomplete
   theme is a type error.
 - **`data-theme` on `<html>` is the authority.** The pre-paint script in `renderer/index.html`
@@ -156,7 +156,7 @@ longer holds, because an agent's delete gets no `confirmKill` to do it.
   the window for about a second and drew half-swapped frames. It is also why `.vchat button` only
   transitions `filter`: the log can hold thousands of them, and each listed colour property would
   start an animation on every swap.
-- The ANSI palette is per theme: Campbell on the dark two, a darkened set on paper where `white`
+- The ANSI palette is per theme: Campbell on the dark themes, a darkened set on paper where `white`
   and `brightWhite` are **deliberately inverted** so `\e[97m` stays readable on cream.
 
 ### Docker and persistence
@@ -831,10 +831,9 @@ the reasoning.
 - **It sits beside `TerminalHost`, not inside `ChatView`, so it also works next to a terminal, and
   it still shares the agent panel's slot.** One open at a time, the last one opened wins: `openAgent`
   closes it, and an effect on `outputOpen` clears `agentStack`. The outline hides while it is open.
-- **The headers beside it are 34px and never wrap.** The panel can leave a chat 320 wide, so the
-  chat header steps its readings down off a `ResizeObserver` (`HEADER_FULL_WIDTH`,
-  `HEADER_BAR_WIDTH`) and only the name shrinks. Not a container query: `container-type` makes
-  the row the containing block for the model menu's `position: fixed` backdrop.
+- Headers use the density’s `--section` height. The chat header adapts context readings
+  with a `ResizeObserver`. The composer’s model and effort picker uses `Flyout` to
+  display a native dialog outside its zoomed column.
 - **Clicking a file always opens it in its own app**, everywhere: the tree, and a chat card for a
   `Write` or `write_branch_diff` into the folder. Preview is the secondary action, the eye on a
   row or the link on a card. Do not make a click preview.
@@ -891,7 +890,8 @@ There is **no test suite, by design — don't add one.**
      and Chromium stops compositing it: screenshots time out, `requestAnimationFrame` never fires,
      and every dialog's entry animation freezes at opacity 0 — so the app looks empty and the
      click looks lost. `CalculateNativeWinOcclusion` is disabled under CDP for that reason.
-   - Not every chip is a button: the four session types under the empty state are a *legend*.
+   - Overview and Quick open share the session index in `components/useSessions.ts`. Status filters
+     live in this window. Stars and display preferences persist in the Chromium profile.
    - **Never `browser_close`** — it closes the app, not a tab. And it drives the *real* app, so it
      will start containers and spend tokens if you click the things that do that.
    - To run the real build without the real config, launch `electron.exe D:\vivarium

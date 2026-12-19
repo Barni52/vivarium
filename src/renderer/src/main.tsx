@@ -1,6 +1,7 @@
-// One face, three weights. IBM Plex Sans was here until the app went mono
-// throughout — nothing references it now, and a webfont family nobody sets is
-// three files of bundle that get downloaded and never drawn.
+import '@fontsource/ibm-plex-sans/400.css'
+import '@fontsource/ibm-plex-sans/500.css'
+import '@fontsource/ibm-plex-sans/600.css'
+import '@fontsource/ibm-plex-sans/700.css'
 import '@fontsource/jetbrains-mono/400.css'
 import '@fontsource/jetbrains-mono/500.css'
 import '@fontsource/jetbrains-mono/700.css'
@@ -10,6 +11,7 @@ import '@fontsource/ibm-plex-mono/400.css'
 import '@fontsource/ibm-plex-mono/500.css'
 import '@fontsource/ibm-plex-mono/700.css'
 import '@xterm/xterm/css/xterm.css'
+import './workspace.css'
 
 import { createRoot } from 'react-dom/client'
 import { App } from './App'
@@ -59,6 +61,7 @@ async function boot(): Promise<void> {
   try {
     await Promise.all([
       document.fonts.load("13px 'JetBrains Mono'"),
+      document.fonts.load("14px 'IBM Plex Sans'"),
       document.fonts.load("500 13px 'JetBrains Mono'"),
       document.fonts.load("700 13px 'JetBrains Mono'")
     ])

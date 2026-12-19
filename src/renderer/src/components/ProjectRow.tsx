@@ -308,18 +308,27 @@ export function ProjectRow({ project }: { project: Project }): React.ReactElemen
         }}
         onContextMenu={showMenu}
         onClick={() => toggle(project.id)}
+        aria-expanded={expanded}
+        data-nav=""
+        role="button"
+        aria-label={project.name}
+        tabIndex={0}
+        onKeyDown={(e) => {
+          if (e.target !== e.currentTarget) return
+          if (e.key === ' ' || e.key === 'Enter' || (e.key === 'ArrowLeft' && expanded) || (e.key === 'ArrowRight' && !expanded)) {
+            e.preventDefault()
+            toggle(project.id)
+          }
+        }}
         style={{
           position: 'relative',
           display: 'flex',
           alignItems: 'center',
           gap: 6,
-          // `minHeight`, not `height`: the branch line is a third line and the
-          // three of them come to ~45.4px at the stated line-heights — inside
-          // 46, but by too little to bet a clipped descender on across fonts.
-          // A project with no branch is still exactly 46. The drop indicator
-          // measures the row with `getBoundingClientRect`, so growth is free.
-          minHeight: 46,
-          padding: '2px 8px 2px 10px',
+          // A branch adds a third line. The drop indicator measures the actual row.
+          minHeight: 'calc(var(--row) + 14px)',
+          padding: '5px 8px 5px 6px',
+          borderRadius: 'var(--radius-sm)',
           cursor: 'pointer',
           background: hover ? 'var(--sel)' : 'transparent',
           transition: 'background-color .1s',
@@ -363,11 +372,8 @@ export function ProjectRow({ project }: { project: Project }): React.ReactElemen
             <span
               style={{
                 minWidth: 0,
-                fontSize: 12.5,
-                // Bold, not medium. It is the only bold thing in the sidebar, and
-                // that is what separates a project from the sessions under it now
-                // that they are the same face at nearly the same size.
-                fontWeight: 700,
+                fontSize: 14,
+                fontWeight: 600,
                 color: 'var(--fg)',
                 overflow: 'hidden',
                 textOverflow: 'ellipsis',
@@ -413,9 +419,9 @@ export function ProjectRow({ project }: { project: Project }): React.ReactElemen
             style={{
               minWidth: 0,
               fontFamily: MONO,
-              fontSize: 11,
+              fontSize: 10.5,
               lineHeight: 1.2,
-              color: 'var(--dim)',
+              color: 'var(--muted)',
               overflow: 'hidden',
               textOverflow: 'ellipsis',
               whiteSpace: 'nowrap'

@@ -70,6 +70,9 @@ export type DialogKind =
   | 'volumes'
   | 'searchTranscripts'
   | 'launcher'
+  | 'appearance'
+  | 'chooseProject'
+  | 'shortcuts'
   | null
 
 export interface ContextMenuItem {
@@ -468,6 +471,9 @@ export interface AppState {
   selectedSessionId: string | null
   /** Local to this window. Only ids still in config are ever offered. */
   recentSessions: string[]
+  starred: string[]
+  overview: { filter: 'All' | 'Attention' | 'Working' | 'Starred'; project: string; query: string }
+  compact: boolean
   expanded: Record<string, boolean>
   /**
    * Folders you folded, by folder id. Inverted from `expanded` so a folder
@@ -479,7 +485,7 @@ export interface AppState {
   sidebarCollapsed: boolean
   /**
    * The chat agent panel's dragged width (px), or `null` for the default the
-   * panel derives from the chat zoom. Session-only like `sidebarWidth`, and one
+   * panel derives from the chat zoom. Session-only, and one
    * value for every chat: it is a fact about the window you are reading in, not
    * about any one conversation.
    */
@@ -681,6 +687,15 @@ export interface AppState {
   runProjectDiff: (projectId: string) => Promise<DiffResult>
 
   select: (sessionId: string) => void
+  showOverview: () => void
+  filterOverview: (change: Partial<AppState['overview']>) => void
+  openShortcuts: () => void
+  expandAllProjects: (expanded: boolean) => void
+  previousSession: () => void
+  toggleStar: (sessionId: string) => void
+  openAppearance: () => void
+  setCompact: (compact: boolean) => void
+  chooseProject: () => void
   toggle: (projectId: string) => void
   toggleFolder: (folderId: string) => void
   setSidebarWidth: (n: number) => void
@@ -911,6 +926,28 @@ function persistZoom(z: number): void {
   }, 300)
 }
 
+// Like the theme, these choices belong to this Chromium profile. Sibling
+// windows share the project config but can be arranged independently.
+function readPreference(key: string): unknown {
+  try {
+    return JSON.parse(localStorage.getItem('vivarium.' + key) ?? 'null')
+  } catch {
+    return null
+  }
+}
+
+function remember(key: string, value: unknown): void {
+  try {
+    localStorage.setItem('vivarium.' + key, JSON.stringify(value))
+  } catch {
+    // Keep the in-memory preference if storage is unavailable.
+  }
+}
+
+const storedStars = readPreference('starred')
+const storedWidth = readPreference('sidebarWidth')
+let widthTimer: ReturnType<typeof setTimeout> | undefined
+
 export const useStore = create<AppState>((set, get) => ({
   config: { version: 1, projects: [] },
   states: {},
@@ -926,9 +963,12 @@ export const useStore = create<AppState>((set, get) => ({
   diffBaseTarget: null,
   selectedSessionId: null,
   recentSessions: [],
+  starred: Array.isArray(storedStars) ? storedStars.filter((id) => typeof id === 'string') : [],
+  overview: { filter: 'All', project: '', query: '' },
+  compact: readPreference('compact') === true,
   expanded: {},
   foldedFolders: {},
-  sidebarWidth: 288,
+  sidebarWidth: typeof storedWidth === 'number' ? Math.max(232, Math.min(460, storedWidth)) : 288,
   sidebarCollapsed: false,
   agentPanelWidth: null,
   bandsFolded: { agents: false, shells: false, questions: false },
@@ -1343,6 +1383,35 @@ export const useStore = create<AppState>((set, get) => ({
     return r
   },
 
+  showOverview: () => set({ selectedSessionId: null, pendingFind: null }),
+  filterOverview: (change) => set((s) => ({ overview: { ...s.overview, ...change } })),
+  openShortcuts: () => set({ dialog: 'shortcuts' }),
+  expandAllProjects: (expanded) => set((s) => ({
+    expanded: Object.fromEntries(s.config.projects.map((p) => [p.id, expanded]))
+  })),
+  previousSession: () => {
+    const { config, recentSessions, selectedSessionId, select } = get()
+    // Never resurrect a session deleted or moved by another window.
+    const previous = recentSessions.find((id) =>
+      id !== selectedSessionId && config.projects.some((p) => p.sessions.some((s) => s.id === id)))
+    if (previous) select(previous)
+  },
+  toggleStar: (sessionId) => {
+    const ids = get().starred
+    const starred = ids.includes(sessionId) ? ids.filter((id) => id !== sessionId) : [sessionId, ...ids]
+    remember('starred', starred)
+    set({ starred })
+  },
+  openAppearance: () => set({ dialog: 'appearance' }),
+  setCompact: (compact) => {
+    remember('compact', compact)
+    set({ compact })
+  },
+  chooseProject: () => {
+    if (!get().config.projects.length) return get().openAddProject()
+    set({ dialog: 'chooseProject' })
+  },
+
   select: (sessionId) => {
     set((s) => {
       // ensure the owning project, and the folder it sits in, are open
@@ -1377,7 +1446,12 @@ export const useStore = create<AppState>((set, get) => ({
       return { foldedFolders }
     }),
 
-  setSidebarWidth: (n) => set({ sidebarWidth: Math.max(232, Math.min(460, n)) }),
+  setSidebarWidth: (n) => {
+    const sidebarWidth = Math.max(232, Math.min(460, n))
+    set({ sidebarWidth })
+    clearTimeout(widthTimer)
+    widthTimer = setTimeout(() => remember('sidebarWidth', sidebarWidth), 180)
+  },
   // Only the floor is clamped here. The ceiling depends on how wide the chat
   // is, which the store does not know — the panel caps itself against the row
   // it sits in, so a width dragged on a maximised window cannot crush the log

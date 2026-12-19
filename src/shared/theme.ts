@@ -20,16 +20,17 @@
  * still written down exactly once.
  */
 
-export type ThemeName = 'midnight' | 'graphite' | 'paper'
+export type ThemeName = 'grove' | 'midnight' | 'graphite' | 'paper'
 
 /** What `--bg` is set to, per theme. The renderer's token maps read from here. */
 export const THEME_BG: Record<ThemeName, string> = {
+  grove: '#101819',
   midnight: '#12141c',
   graphite: '#131313',
   paper: '#f6f3ec'
 }
 
-export const DEFAULT_THEME: ThemeName = 'midnight'
+export const DEFAULT_THEME: ThemeName = 'grove'
 
 /**
  * The `localStorage` key the choice is persisted under.
@@ -42,5 +43,5 @@ export const THEME_KEY = 'vivarium.theme'
 
 /** Whether a value off `localStorage` (or IPC) is a theme this build knows. */
 export function isThemeName(v: unknown): v is ThemeName {
-  return v === 'midnight' || v === 'graphite' || v === 'paper'
+  return v === 'grove' || v === 'midnight' || v === 'graphite' || v === 'paper'
 }

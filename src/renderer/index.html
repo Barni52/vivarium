@@ -1,5 +1,5 @@
 <!doctype html>
-<html>
+<html lang="en">
   <head>
     <meta charset="UTF-8" />
     <title>Vivarium</title>
@@ -13,22 +13,22 @@
       // attribute here and the very first frame the stylesheet applies to is
       // already the right theme — there is no dark-to-light snap to see.
       //
-      // The key and the three names are LITERALS here, and that is the one place
+      // The key and the theme names are LITERALS here, and that is the one place
       // in the app they are allowed to be: nothing has loaded yet, so there is
       // nothing to import them from. They are mirrored by THEME_KEY / ThemeName
       // in src/theme.ts — change one, change the other.
       //
       // Unknown, absent, or unreadable (localStorage throws outright when
-      // storage is disabled) all land on midnight, which is also what the bare
+      // storage is disabled) all land on Grove, which is also what the bare
       // :root block holds, so the attribute and the CSS agree either way.
       ;(function () {
-        var fallback = 'midnight'
+        var fallback = 'grove'
         var name = fallback
         try {
           var stored = localStorage.getItem('vivarium.theme')
-          if (stored === 'midnight' || stored === 'graphite' || stored === 'paper') name = stored
+          if (stored === 'grove' || stored === 'midnight' || stored === 'graphite' || stored === 'paper') name = stored
         } catch (e) {
-          /* storage disabled — midnight it is */
+          /* storage disabled — use the default */
         }
         document.documentElement.dataset.theme = name
       })()

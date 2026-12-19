@@ -477,7 +477,7 @@ function blocks(
             // A conversation is not a document: h1 and h2 are the same weight
             // as everything else here, one step up in size, and the deeper
             // levels are simply bold. Six sizes in a chat log is a magazine.
-            fontSize: ctx.size + (level <= 2 ? 1.5 : level === 3 ? 0.5 : 0),
+            fontSize: level <= 2 ? '1.12em' : level === 3 ? '1.04em' : '1em',
             fontWeight: 500,
             color: CHAT.text,
             lineHeight: 1.45,

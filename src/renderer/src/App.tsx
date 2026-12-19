@@ -3,7 +3,7 @@ import { useStore } from './state/store'
 import { TitleBar } from './components/TitleBar'
 import { Sidebar } from './components/Sidebar'
 import { TerminalHost } from './components/TerminalHost'
-import { OutputPanel } from './components/OutputPanel'
+import { OutputPanel, OUTPUT_MIN_SPACE } from './components/OutputPanel'
 import { AddProject } from './components/dialogs/AddProject'
 import { ProjectSettings } from './components/dialogs/ProjectSettings'
 import { AddSessionPopover } from './components/dialogs/AddSessionPopover'
@@ -17,6 +17,7 @@ import { ClaudeUpdate } from './components/dialogs/ClaudeUpdate'
 import { Volumes } from './components/dialogs/Volumes'
 import { TranscriptSearch } from './components/dialogs/TranscriptSearch'
 import { Launcher } from './components/dialogs/Launcher'
+import { Shortcuts, WorkspaceDialog } from './components/Workspace'
 import { ContextMenu } from './components/ContextMenu'
 
 export function App(): React.ReactElement {
@@ -36,8 +37,21 @@ export function App(): React.ReactElement {
   const dialog = useStore((s) => s.dialog)
   const sidebarCollapsed = useStore((s) => s.sidebarCollapsed)
   const outputOpen = useStore((s) => s.outputOpen)
+  // Give Output and the active session room to coexist. Restore the sidebar
+  // automatically when Output closes or the window widens.
+  const width = useStore((s) => s.sidebarWidth)
+  const fits = React.useMemo(() => window.matchMedia(`(min-width: ${width + OUTPUT_MIN_SPACE}px)`), [width])
+  const subscribe = React.useCallback((change: () => void) => {
+    fits.addEventListener('change', change)
+    return () => fits.removeEventListener('change', change)
+  }, [fits])
+  const wide = React.useSyncExternalStore(subscribe, () => fits.matches)
+  const autoHide = outputOpen && !wide
+  const showSidebar = !sidebarCollapsed && !autoHide
   const cycleTheme = useStore((s) => s.cycleTheme)
+  const compact = useStore((s) => s.compact)
 
+  // Ctrl+Shift+H opens Overview and Ctrl+Tab goes back to the last session.
   // Ctrl/Cmd+Shift+T cycles themes, Ctrl/Cmd+Shift+P opens the launcher.
   // Plain Ctrl+P stays with xterm for shell history.
   //
@@ -56,6 +70,20 @@ export function App(): React.ReactElement {
   // handler would tear down every IPC subscription with it.
   React.useEffect(() => {
     const onKey = (e: KeyboardEvent): void => {
+      if (e.target instanceof Element && e.target.closest('dialog.flyout')) return
+      const state = useStore.getState()
+      if (!state.dialog && !state.contextMenu && !e.isComposing && e.ctrlKey && !e.altKey && !e.metaKey) {
+        const home = e.shiftKey && e.code === 'KeyH'
+        if (home || (!e.shiftKey && e.code === 'Tab')) {
+          e.preventDefault()
+          e.stopPropagation()
+          if (!e.repeat) {
+            if (home) state.showOverview()
+            else state.previousSession()
+          }
+          return
+        }
+      }
       // `e.code`, not `e.key`: with Shift held, `key` is 'T' on a US layout but
       // whatever the layout puts on that key elsewhere, and the shortcut is
       // about the physical key.
@@ -166,6 +194,7 @@ export function App(): React.ReactElement {
 
   return (
     <div
+      data-density={compact ? 'compact' : 'comfortable'}
       style={{
         display: 'flex',
         flexDirection: 'column',
@@ -173,19 +202,17 @@ export function App(): React.ReactElement {
         width: '100vw',
         background: 'var(--bg)',
         color: 'var(--fg)',
-        // The face and the base size are `body`'s (theme.ts) and are not restated
-        // here — this element used to declare a second one, which is how the app
-        // ended up with a sans chrome wrapped around mono content.
+        fontFamily: 'var(--ui)',
         overflow: 'hidden',
         position: 'relative',
         lineHeight: 1.45
       }}
     >
-      <TitleBar />
+      <TitleBar autoHide={autoHide} />
       <div style={{ flex: 1, display: 'flex', minHeight: 0 }}>
-        {!sidebarCollapsed && <Sidebar />}
+        {showSidebar && <Sidebar />}
         <TerminalHost />
-        {outputOpen && <OutputPanel />}
+        {outputOpen && <OutputPanel sidebar={showSidebar ? width : 0} />}
       </div>
 
       {dialog === 'addProject' && <AddProject />}
@@ -201,6 +228,8 @@ export function App(): React.ReactElement {
       {dialog === 'volumes' && <Volumes />}
       {dialog === 'searchTranscripts' && <TranscriptSearch />}
       {dialog === 'launcher' && <Launcher />}
+      {(dialog === 'appearance' || dialog === 'chooseProject') && <WorkspaceDialog appearance={dialog === 'appearance'} />}
+      {dialog === 'shortcuts' && <Shortcuts />}
       <ContextMenu />
     </div>
   )

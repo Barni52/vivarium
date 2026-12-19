@@ -1,8 +1,8 @@
 import React from 'react'
-import { useShallow } from 'zustand/react/shallow'
+import { useSessions } from '../useSessions'
 import type { OutputNode } from '@shared/types'
 import { useStore } from '../../state/store'
-import { ACCENT, typeLabel } from '../../theme'
+import { ACCENT } from '../../theme'
 import { FileIcon } from '../FileIcon'
 import { Gear, Search, TypeIcon } from '../Icons'
 import { Overlay, Panel } from '../ui'
@@ -45,59 +45,23 @@ function useItems(): Item[] {
   const projects = useStore((s) => s.config.projects)
   const tree = useStore((s) => s.outputTree)
   const files = React.useMemo(() => outputItems(tree), [tree])
-  const active = useStore((s) => s.selectedSessionId)
-  const recent = useStore((s) => s.recentSessions)
-  const branches = useStore((s) => s.branches)
-  const live = useStore((s) => s.live)
-  const activity = useStore((s) => s.activity)
-  const notifications = useStore((s) => s.notifications)
-  const elsewhere = useStore((s) => s.elsewhere)
-  // Question lists are stable between changes. Reading chats as a whole
-  // would rebuild and sort this menu on every streamed token.
-  const questions = useStore(
-    useShallow((s) => Object.fromEntries(Object.entries(s.chats).map(([id, chat]) => [id, chat.questions])))
-  )
+  const sessions = useSessions()
   return React.useMemo(() => {
     const s = useStore.getState()
-    const sessions = projects.flatMap((project) =>
-      project.sessions.map((session) => {
-        const { id, name, type, folderId } = session
-        const folder = project.folders?.find((f) => f.id === folderId)?.name
-        const question = questions[id]?.[0]
-        const waiting =
-          question || notifications[id] === 'question' || (live[id] && activity[id] === 'waiting')
-        const working = live[id] && activity[id] === 'working'
-        let tag = live[id] ? 'Live' : ''
-        if (waiting) tag = 'Question'
-        else if (notifications[id]) tag = 'Finished'
-        else if (working) tag = 'Working'
-        else if (elsewhere[id]) tag = 'Other window'
-        else if (active === id) tag = 'Selected'
-        // After outstanding questions and completions, show the previous
-        // session first so reopening the launcher can take you straight back.
-        const index = recent.indexOf(id)
-        let rank = index < 0 ? recent.length : index
-        if (active === id) rank = recent.length + 1
-        if (notifications[id]) rank = -1
-        if (waiting) rank = -2
-        const detail = [project.name, folder, branches[project.id], typeLabel(type), question?.text]
-          .filter(Boolean)
-          .join('  ·  ')
-        return {
-          id,
-          name,
-          detail,
-          tag,
-          rank,
-          scope: (waiting || notifications[id] ? 'Attention' : 'All') as Scope,
-          icon: <TypeIcon type={type} color={ACCENT[type]} />,
-          run: () => s.select(id)
-        }
-      })
-    )
-    sessions.sort((a, b) => a.rank - b.rank)
     return [
-      ...sessions,
+      ...sessions.map(({ session, detail, tag, attention, starred }): Item => ({
+        id: session.id,
+        name: session.name,
+        detail,
+        tag: starred ? '★ ' + tag : tag,
+        scope: attention ? 'Attention' : 'All',
+        icon: <TypeIcon type={session.type} color={ACCENT[session.type]} />,
+        run: () => s.select(session.id)
+      })),
+      action('Workspace overview', s.showOverview, 'Ctrl + Shift + H'),
+      action('New session', s.chooseProject),
+      action('Appearance', s.openAppearance, 'Themes and density'),
+      action('Keyboard shortcuts', s.openShortcuts),
       action('Search conversations', s.openTranscriptSearch, 'Full transcript search'),
       action('Toggle output panel', s.toggleOutputPanel),
       action('Toggle sidebar', s.toggleSidebar),
@@ -111,7 +75,7 @@ function useItems(): Item[] {
       })),
       ...files
     ]
-  }, [projects, active, recent, branches, live, activity, notifications, elsewhere, questions, files])
+  }, [projects, sessions, files])
 }
 
 const clip: React.CSSProperties = { whiteSpace: 'nowrap', textOverflow: 'ellipsis', overflow: 'hidden' }

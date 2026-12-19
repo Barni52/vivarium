@@ -7,6 +7,7 @@ import type {
   ChatTurnTokens
 } from '@shared/types'
 import { modelName, sameModel } from '@shared/models'
+import { Check, Copy, Sparkle } from '../Icons'
 import { CHAT, CHAT_TEXT as TYPE, MONO } from '../../theme'
 import { Hi } from './find'
 import { LineCounts } from '../LineCounts'
@@ -88,19 +89,20 @@ const mono: React.CSSProperties = {
  *
  * Everything else sits on bare `--bg` with no surface at all, which is the whole
  * of the treatment: what Claude said is the page, what you said is tinted, and
- * the machinery is in bordered cards. Role words are 500 weight in their own
- * hue, behind a `--dim` timestamp — the one place in the log where colour and
- * weight are both spent on four characters.
+ * the machinery is in bordered cards. Messages lead with the speaker and
+ * offer a copy action. Other events lead with their timestamp.
  */
 function Line({
   at,
   role,
+  copy,
   color,
   band = false,
   children
 }: {
   at: number
   role: string
+  copy?: string
   color?: string
   /** the wash that marks a turn you started, and nothing else */
   band?: boolean
@@ -129,16 +131,35 @@ function Line({
         marginTop: band ? BAND_GAP : undefined
       }}
     >
-      <Meta at={at} role={role} color={color} />
+      <Meta at={at} role={role} color={color} copy={copy} />
       <div style={{ minWidth: 0 }}>{children}</div>
     </div>
   )
 }
 
-/** A row's meta line: the timestamp, then the role word in its hue. */
-function Meta({ at, role, color }: { at: number; role: string; color?: string }): React.ReactElement {
+function CopyMessage({ text }: { text: string }): React.ReactElement {
+  const [copied, setCopied] = React.useState(false)
+  React.useEffect(() => {
+    if (!copied) return
+    const timer = setTimeout(() => setCopied(false), 1400)
+    return () => clearTimeout(timer)
+  }, [copied])
+  return (
+    <button className="copy-message" data-copied={copied} title="Copy message as Markdown"
+      aria-label={copied ? 'Copied' : 'Copy message as Markdown'} onClick={() => {
+        window.vivarium.clipboardWriteText(text)
+        setCopied(true)
+      }}>
+      {copied ? <Check color={CHAT.live} /> : <Copy size={13} />}
+    </button>
+  )
+}
+
+function Meta({ at, role, color, copy }: { at: number; role: string; color?: string; copy?: string }): React.ReactElement {
+  const message = role === 'you' || role === 'claude'
   return (
     <div
+      className={message ? 'message-meta' : undefined}
       style={{
         display: 'flex',
         gap: 8,
@@ -153,8 +174,11 @@ function Meta({ at, role, color }: { at: number; role: string; color?: string })
         userSelect: 'none'
       }}
     >
-      <span style={{ color: CHAT.dim4 }}>{clock(at)}</span>
-      <span style={{ color: color ?? CHAT.dim2, fontWeight: 500 }}>{role}</span>
+      {role === 'claude' && <Sparkle size={14} color={color} />}
+      {!message && <span style={{ color: CHAT.dim4 }}>{clock(at)}</span>}
+      <span style={{ color: color ?? CHAT.dim2, fontWeight: message ? 600 : 500 }}>{role}</span>
+      {message && <span style={{ color: CHAT.dim4 }}>{clock(at)}</span>}
+      {copy && <CopyMessage text={copy} />}
     </div>
   )
 }
@@ -307,9 +331,10 @@ export const LogRow = React.memo(function LogRow({
       }
       if (entry.role === 'you') {
         return (
-          <Line at={entry.at} role="you" color={CHAT.you} band>
+          <Line at={entry.at} role="you" color={CHAT.you} band copy={entry.md}>
             {entry.md && (
               <div
+                className="message-text"
                 style={{
                   fontSize: TYPE.prose,
                   lineHeight: TYPE.proseLine,
@@ -828,7 +853,7 @@ function ClaudeText({
 
   const md = streaming ? target.slice(0, Math.min(shown, target.length)) : target
   return (
-    <Line at={entry.at} role="claude" color={CHAT.claude}>
+    <Line at={entry.at} role="claude" color={CHAT.claude} copy={md}>
       <Md src={md} />
     </Line>
   )

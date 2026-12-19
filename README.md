@@ -32,6 +32,22 @@ Isolation is physical: only the folders you select are bind-mounted into the con
 
 ### Getting around
 
+Open **Overview** with **Ctrl+Shift+H**. Filter by project or status, or use
+**Ctrl+F** to match words in session names, branches, folders and questions.
+Press Enter to open the first result. Filters stay in place when you return.
+Star a session here or from its sidebar menu. **Ctrl+Tab** switches back to
+your previous session, including from Overview.
+
+Use the keyboard icon beside **Appearance** for shortcuts. Appearance includes
+Grove, Midnight, Graphite and Paper. Choose **Comfortable** for larger chat text
+or **Compact** for tighter rows and monospace text. Stars, theme, density and
+sidebar width are saved locally. Double-click the sidebar divider to reset it.
+
+Click the usage rings for quota details and reset times. Choose a model and
+reasoning effort directly in the chat composer alongside attachments, project
+files (`@`) and commands (`/`). Starter suggestions fill the draft for editing. Hover a message or
+tab to its copy button to copy its Markdown.
+
 Press **Ctrl+Shift+P** from a chat or terminal to open **Quick open**. Type words in
 any order, such as a project and part of a branch name. Use Tab or Shift+Tab to
 cycle through All, Attention, Output and Actions. Use ↑ and ↓ to choose, Enter to

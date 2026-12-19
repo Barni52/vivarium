@@ -100,8 +100,7 @@ export function Panel({
 
 export const labelStyle: React.CSSProperties = { fontSize: 11.5, color: 'var(--muted)' }
 
-// `mono` is now only about *size*: the app is one face throughout, so a path
-// field and a label field differ by the weight of what they hold, not by family.
+// Paths use the terminal face. Other inputs follow the chosen density.
 export function fieldStyle(mono?: boolean): React.CSSProperties {
   return {
     height: 38,
@@ -109,8 +108,8 @@ export function fieldStyle(mono?: boolean): React.CSSProperties {
     border: '1px solid var(--border-strong)',
     borderRadius: 'var(--radius-sm)',
     color: 'var(--fg)',
-    fontFamily: MONO,
-    fontSize: mono ? 11.5 : 12.5,
+    fontFamily: mono ? MONO : 'var(--ui)',
+    fontSize: mono ? 11.5 : 13,
     padding: '0 10px',
     outline: 'none'
   }
