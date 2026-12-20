@@ -3,12 +3,9 @@
 A Windows desktop session manager for **Claude Code** chats, agents and terminals.
 Run projects on the host or in Docker containers with **selective folder mounts**.
 
+https://github.com/user-attachments/assets/b0abc062-ed70-4acb-abe5-5489cfbde783
 
-https://github.com/user-attachments/assets/69d2c91e-1407-4a89-9815-5c3b8d28be3e
-
-
-<sub>24-second tour, with sound. Music: "Happy Beats / Business Moves" by
-[ende.app](https://ende.app/en), CC BY 4.0.</sub>
+<sub><strong>One lead. Three projects.</strong> Follow a sample fix through a Windows build, integration tests and diff review. (34 seconds, sound optional)</sub>
 
 Built to replace juggling Windows Terminal tabs when working on monorepos where the AI agent
 should only see *some* folders (e.g. `frontend` + `frontend-dep`, never `backend`/`.git`).
