@@ -32,6 +32,29 @@ Isolation is physical: only the folders you select are bind-mounted into the con
 
 ### Getting around
 
+Choose **New workflow**, select the project where the lead should work and click
+**Create lead chat**. The name is optional. Give the lead your task and tell it
+where to build or test. The lead can create worker chats through Vivarium MCP.
+New workers and their children join the workflow across projects. Click the
+workflow header to return to the lead, even when its workers are folded.
+Creating a workflow sends no prompt. Start stopped containers explicitly.
+
+**Use existing sessions** lets you group individual sessions, folders or entire
+projects. A folder or project includes future sessions too. A shared worker can
+appear in several workflows. Each project keeps its own mounts, permissions and
+execution environment. **Projects** still has the full project tree.
+
+The Vivarium MCP tool `list_workflows` reports the calling chat’s workflows, its
+role, the lead and member chats with their project IDs and status. Pass
+`{"all":true}` for other workflows. `list_chats` also returns workflow IDs.
+
+**Shift+click** a worker in Workflows to put the lead on the left and the worker
+on the right. Click another worker to follow its workflow, or click a recent
+handoff on Overview to compare the sender and recipient. Handoffs come from
+received messages in loaded chats. Closing a pane keeps its session running.
+**Ctrl+Shift+J** jumps to a waiting question first, then a completion.
+**Ctrl+Shift+E** toggles the sidebar.
+
 Open **Overview** with **Ctrl+Shift+H**. Filter by project or status, or use
 **Ctrl+F** to match words in session names, branches, folders and questions.
 Press Enter to open the first result. Filters stay in place when you return.

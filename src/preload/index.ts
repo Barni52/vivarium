@@ -1,5 +1,6 @@
 import { contextBridge, ipcRenderer, webUtils } from 'electron'
 import { CH } from '../shared/ipc'
+import type { WorkflowChange } from '../shared/workflows'
 import type {
   AgentActivityEvent,
   AppInfo,
@@ -50,6 +51,8 @@ export interface ContainerStateChangedEvent {
 const api = {
   // config / projects / sessions
   loadConfig: (): Promise<Config> => ipcRenderer.invoke(CH.loadConfig),
+  changeWorkflow: (change: WorkflowChange): Promise<{ config: Config; lead?: string }> =>
+    ipcRenderer.invoke(CH.changeWorkflow, change),
   createProject: (input: NewProjectInput): Promise<Config> =>
     ipcRenderer.invoke(CH.createProject, input),
   updateProject: (input: UpdateProjectInput): Promise<Config> =>

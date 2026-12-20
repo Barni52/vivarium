@@ -87,7 +87,7 @@ export function DiffBasePopover(): React.ReactElement | null {
       e.preventDefault()
       closeDialog()
     }
-    if (e.key !== 'Enter' || !typed) return
+    if (e.nativeEvent.isComposing || !(e.target instanceof HTMLInputElement) || e.key !== 'Enter' || !typed) return
     if (listed.includes(typed)) {
       pick(typed)
       setQuery('')
@@ -106,7 +106,7 @@ export function DiffBasePopover(): React.ReactElement | null {
   return (
     <div onClick={closeDialog} style={{ position: 'absolute', inset: 0, zIndex: 45 }}>
       <div
-        className="vchat"
+        className="vchat menu-surface"
         role="dialog"
         aria-label="Compare branch"
         onClick={(e) => e.stopPropagation()}
@@ -116,7 +116,7 @@ export function DiffBasePopover(): React.ReactElement | null {
           top: target.top,
           left: target.left,
           width: 320,
-          maxHeight: 'calc(100vh - 56px)',
+          maxHeight: `calc(100vh - ${target.top + 8}px)`,
           display: 'flex',
           flexDirection: 'column',
           background: 'var(--panel)',
@@ -138,7 +138,7 @@ export function DiffBasePopover(): React.ReactElement | null {
             placeholder="Find or add a ref"
             spellCheck={false}
             style={{
-              height: 26,
+              height: 32,
               padding: '0 8px',
               background: 'var(--input)',
               border: '1px solid var(--border-strong)',
@@ -150,7 +150,7 @@ export function DiffBasePopover(): React.ReactElement | null {
           />
         </div>
 
-        <div className="vchat-scroll" style={{ flex: '0 1 auto', minHeight: 0, overflowY: 'auto', paddingBottom: 6 }}>
+        <div className="vchat-scroll" style={{ flex: '0 1 auto', minHeight: 0, overflowY: 'auto', padding: '3px 6px 6px' }}>
           {shown.map((ref) => (
             <div key={ref} className="voutput-row" style={rowStyle}>
               <button onClick={() => pick(ref)} aria-pressed={ref === selected} style={rowBtn}>
@@ -167,20 +167,8 @@ export function DiffBasePopover(): React.ReactElement | null {
                   title="Remove from this list"
                   aria-label={`Remove ${ref} from this list`}
                   onClick={() => remove(ref)}
-                  style={{
-                    flex: 'none',
-                    width: 22,
-                    height: 22,
-                    padding: 0,
-                    border: 0,
-                    background: 'transparent',
-                    color: 'var(--muted)',
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                    alignSelf: 'center',
-                    cursor: 'pointer'
-                  }}
+                  className="panel-icon"
+                  style={{ alignSelf: 'center' }}
                 >
                   <Close size={11} />
                 </button>
@@ -230,7 +218,7 @@ export function DiffBasePopover(): React.ReactElement | null {
             onClick={() => void write()}
             style={{
               flex: 'none',
-              height: 26,
+              height: 32,
               padding: '0 10px',
               border: 0,
               background: hasOutput ? 'var(--accent)' : 'var(--card2)',
@@ -250,11 +238,11 @@ export function DiffBasePopover(): React.ReactElement | null {
 }
 
 const rowStyle: React.CSSProperties = {
-  height: 28,
+  height: 32,
   display: 'flex',
   alignItems: 'stretch',
   gap: 4,
-  padding: '0 8px 0 12px'
+  padding: '0 4px 0 6px'
 }
 
 const rowBtn: React.CSSProperties = {

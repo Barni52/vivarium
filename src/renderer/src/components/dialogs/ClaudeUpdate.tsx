@@ -42,7 +42,7 @@ function SmallButton({
       onMouseEnter={() => setHover(true)}
       onMouseLeave={() => setHover(false)}
       style={{
-        height: 26,
+        height: 30,
         padding: '0 11px',
         border: '1px solid',
         borderColor: accent ? 'var(--accent)' : 'var(--border)',
@@ -174,7 +174,6 @@ export function ClaudeUpdate(): React.ReactElement | null {
   const closeDialog = useStore((s) => s.closeDialog)
   const refreshClaude = useStore((s) => s.refreshClaude)
   const updateClaudeAll = useStore((s) => s.updateClaudeAll)
-  const [refreshHover, setRefreshHover] = React.useState(false)
 
   const behind = behindIds(status)
   const busy = Object.keys(updating).length > 0
@@ -187,7 +186,7 @@ export function ClaudeUpdate(): React.ReactElement | null {
   ).length
 
   return (
-    <Overlay onClose={busy ? (): void => {} : closeDialog}>
+    <Overlay onClose={busy ? (): void => {} : closeDialog} center>
       <Panel width={520}>
         <div style={{ padding: '20px 24px 18px 24px', flex: 'none' }}>
           <div
@@ -227,20 +226,7 @@ export function ClaudeUpdate(): React.ReactElement | null {
             <button
               title="Check npm again and re-read every container"
               onClick={() => void refreshClaude(true)}
-              onMouseEnter={() => setRefreshHover(true)}
-              onMouseLeave={() => setRefreshHover(false)}
-              style={{
-                width: 28,
-                height: 28,
-                border: 0,
-                background: refreshHover ? 'var(--card2)' : 'transparent',
-                color: refreshHover ? 'var(--fg)' : 'var(--muted)',
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                cursor: 'pointer',
-                flex: 'none'
-              }}
+              className="panel-icon"
             >
               <Refresh />
             </button>
@@ -314,12 +300,14 @@ export function ClaudeUpdate(): React.ReactElement | null {
           </div>
         )}
 
-        <div style={{ flex: 'none', display: 'flex', borderTop: '1px solid var(--border)' }}>
+        <div className="dialog-actions">
+          <FooterButton disabled={busy} onClick={closeDialog}>
+            Close
+          </FooterButton>
           <FooterButton
             /* Only filled while there's something to install — a dimmed accent
                block still reads as the button you're meant to press. */
             primary={behind.length > 0}
-            height={48}
             disabled={busy || behind.length === 0}
             onClick={() => void updateClaudeAll()}
           >
@@ -328,9 +316,6 @@ export function ClaudeUpdate(): React.ReactElement | null {
               : behind.length === 0
                 ? 'Nothing to update'
                 : `Update ${behind.length === 1 ? 'container' : `all ${behind.length} containers`}`}
-          </FooterButton>
-          <FooterButton height={48} disabled={busy} onClick={closeDialog}>
-            Close
           </FooterButton>
         </div>
       </Panel>

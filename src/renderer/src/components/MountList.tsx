@@ -3,6 +3,7 @@ import { Folder, Plus, Close, Lock, Check } from './Icons'
 import { mountTargets } from '@shared/mounts'
 import { useStore } from '../state/store'
 import { leaf, relLabel, samePath, splitEntries } from '../paths'
+import { fieldStyle } from './ui'
 import { MONO } from '../theme'
 
 export function MountList({
@@ -83,13 +84,15 @@ export function MountList({
   }
   const unmounted = subs.filter((d) => indexOf(d) < 0)
 
-  // Hover is a per-chip state rather than a CSS rule: the app-wide hover/press
-  // filter is scoped to `.vchat`, and every surface in this dialog is styled
-  // inline, where a sheet rule would lose anyway.
-  const [hover, setHover] = React.useState<string | null>(null)
-
   return (
-    <div style={{ border: '1px solid var(--border)', background: 'var(--input)', opacity: locked ? 0.62 : 1 }}>
+    <div
+      style={{
+        borderRadius: 'var(--radius)',
+        border: '1px solid var(--border)',
+        background: 'var(--input)',
+        opacity: locked ? 0.62 : 1
+      }}
+    >
       <div style={{ padding: '13px 16px 12px 16px', borderBottom: '1px solid var(--border)' }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
           <span style={{ color: 'var(--accent)', display: 'flex' }}>
@@ -121,16 +124,14 @@ export function MountList({
           </div>
         ) : (
           <div style={{ fontSize: 11.5, color: 'var(--dim)', marginTop: 5, lineHeight: 1.5 }}>
-            Only these subfolders are mounted into the container. Everything else in the base
-            folder stays on the host. Several at once: type{' '}
-            <span style={{ color: 'var(--fg)' }}>frontend, backend</span>, or Ctrl-click in
-            Browse….
+            The container can access only mounted folders. Separate names with commas or Ctrl-click to select
+            several folders when browsing.
           </div>
         )}
       </div>
 
       {editable && (
-        <div style={{ display: 'flex', padding: '12px 16px 10px 16px' }}>
+        <div className="field-actions" style={{ padding: '12px 16px' }}>
           <input
             value={draft ?? ''}
             onChange={(e) => setDraft?.(e.target.value)}
@@ -141,58 +142,20 @@ export function MountList({
               }
             }}
             placeholder="e.g. frontend, backend, libs"
-            style={{
-              flex: 1,
-              height: 36,
-              background: 'var(--card2)',
-              border: 0,
-              borderBottom: '1px solid var(--dim)',
-              color: 'var(--fg)',
-              fontFamily: MONO,
-              fontSize: 12.5,
-              padding: '0 12px',
-              outline: 'none'
-            }}
+            aria-label="Folders to mount"
+            style={{ ...fieldStyle(true), background: 'var(--card2)' }}
           />
           {onBrowse && (
             <button
               onClick={onBrowse}
               title="Choose folders… (Ctrl-click for several)"
-              style={{
-                height: 36,
-                padding: '0 14px',
-                background: 'var(--card2)',
-                border: 0,
-                borderBottom: '1px solid var(--dim)',
-                color: 'var(--fg)',
-                fontSize: 12.5,
-                cursor: 'pointer',
-                display: 'flex',
-                alignItems: 'center',
-                gap: 6,
-                whiteSpace: 'nowrap'
-              }}
+              className="control-button"
             >
               <Folder size={13} />
               Browse…
             </button>
           )}
-          <button
-            onClick={add}
-            style={{
-              height: 36,
-              padding: '0 16px',
-              background: 'var(--accent)',
-              border: 0,
-              color: 'var(--accent-fg)',
-              fontSize: 12.5,
-              fontWeight: 500,
-              cursor: 'pointer',
-              display: 'flex',
-              alignItems: 'center',
-              gap: 6
-            }}
-          >
+          <button className="control-button" disabled={!draft?.trim()} onClick={add}>
             <Plus size={14} />
             Add
           </button>
@@ -202,22 +165,12 @@ export function MountList({
       {editable && subs.length > 0 && (
         <div style={{ padding: '0 16px 10px 16px' }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 7 }}>
-            <span style={{ fontSize: 11.5, color: 'var(--dim)' }}>
-              In the base folder — click to mount
-            </span>
+            <span style={{ fontSize: 11.5, color: 'var(--dim)' }}>In the base folder — click to mount</span>
             {unmounted.length > 1 && (
               <button
                 onClick={() => onAdd?.(unmounted)}
-                style={{
-                  marginLeft: 'auto',
-                  height: 22,
-                  padding: '0 9px',
-                  background: 'transparent',
-                  border: '1px solid var(--border)',
-                  color: 'var(--dim)',
-                  fontSize: 11.5,
-                  cursor: 'pointer'
-                }}
+                className="control-button"
+                style={{ marginLeft: 'auto', height: 26, padding: '0 9px', fontSize: 11.5 }}
               >
                 Add all {unmounted.length}
               </button>
@@ -237,33 +190,17 @@ export function MountList({
           >
             {subs.map((d) => {
               const on = indexOf(d) >= 0
-              const lit = hover === d
               return (
                 <button
                   key={d}
                   onClick={() => toggle(d)}
-                  onMouseEnter={() => setHover(d)}
-                  onMouseLeave={() => setHover((h) => (h === d ? null : h))}
+                  aria-pressed={on}
+                  className="mount-chip"
                   title={on ? `Mounted — click to remove` : `Mount ${leaf(d)}`}
-                  style={{
-                    display: 'flex',
-                    alignItems: 'center',
-                    gap: 5,
-                    height: 26,
-                    padding: '0 9px',
-                    // `--sel` is the app's "this row is selected" fill, which is
-                    // exactly what a mounted chip is.
-                    background: on ? 'var(--sel)' : lit ? 'var(--card2)' : 'transparent',
-                    border: '1px solid',
-                    borderColor: on ? 'var(--accent)' : lit ? 'var(--dim)' : 'var(--border)',
-                    color: on ? 'var(--accent)' : 'var(--fg)',
-                    fontFamily: MONO,
-                    fontSize: 11.5,
-                    cursor: 'pointer'
-                  }}
+                  style={{ fontFamily: MONO }}
                 >
                   {on ? <Check size={11} /> : <Plus size={11} />}
-                  {leaf(d)}
+                  <span>{leaf(d)}</span>
                 </button>
               )
             })}
@@ -276,15 +213,15 @@ export function MountList({
           padding: editable ? '0 16px 14px 16px' : '12px 16px 14px 16px',
           display: 'flex',
           flexDirection: 'column',
-          gap: 6,
-          minHeight: 96
+          gap: 6
         }}
       >
         {mounts.length === 0 ? (
           <div
             style={{
               flex: 1,
-              minHeight: 88,
+              minHeight: 38,
+              borderRadius: 'var(--radius-sm)',
               display: 'flex',
               flexDirection: 'column',
               alignItems: 'center',
@@ -295,7 +232,6 @@ export function MountList({
             }}
           >
             <span style={{ fontSize: 12.5 }}>No folders mounted yet</span>
-            <span style={{ fontSize: 11.5 }}>Add the subfolders your agent should see.</span>
           </div>
         ) : (
           mounts.map((m, i) => (
@@ -308,7 +244,7 @@ export function MountList({
                 height: 38,
                 padding: '0 6px 0 12px',
                 background: 'var(--card2)',
-                borderLeft: '2px solid var(--accent)'
+                borderRadius: 'var(--radius-sm)'
               }}
             >
               <span style={{ color: 'var(--dim)', display: 'flex', flex: 'none' }}>
@@ -349,18 +285,8 @@ export function MountList({
                 <button
                   onClick={() => onRemove(i)}
                   title="Remove"
-                  style={{
-                    flex: 'none',
-                    width: 28,
-                    height: 28,
-                    border: 0,
-                    background: 'transparent',
-                    color: 'var(--dim)',
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                    cursor: 'pointer'
-                  }}
+                  aria-label={`Remove ${leaf(m)}`}
+                  className="panel-icon"
                 >
                   <Close size={14} />
                 </button>

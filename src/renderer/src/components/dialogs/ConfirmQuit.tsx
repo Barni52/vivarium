@@ -20,12 +20,12 @@ export function ConfirmQuit(): React.ReactElement {
             keep running in the background — reopen the app to reconnect.
           </div>
         </div>
-        <div style={{ display: 'flex', borderTop: '1px solid var(--border)' }}>
-          <FooterButton height={48} danger onClick={confirmQuit}>
-            Quit
-          </FooterButton>
-          <FooterButton height={48} onClick={closeDialog}>
+        <div className="dialog-actions">
+          <FooterButton onClick={closeDialog}>
             Cancel
+          </FooterButton>
+          <FooterButton danger onClick={confirmQuit}>
+            Quit
           </FooterButton>
         </div>
       </Panel>

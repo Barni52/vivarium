@@ -84,8 +84,9 @@ function Row({ volume }: { volume: VolumeInfo }): React.ReactElement {
         alignItems: 'center',
         gap: 12,
         minHeight: 46,
-        padding: '0 24px',
-        borderTop: '1px solid var(--border)',
+        padding: '0 16px',
+        margin: '2px 8px',
+        borderRadius: 'var(--radius-sm)',
         background: hover ? 'var(--sel)' : 'transparent'
       }}
     >
@@ -155,18 +156,8 @@ function Row({ volume }: { volume: VolumeInfo }): React.ReactElement {
             title={reason || `Remove ${volume.name}`}
             disabled={inUse}
             onClick={() => void removeVolume(volume.name)}
-            style={{
-              width: 26,
-              height: 26,
-              border: 0,
-              background: 'transparent',
-              color: inUse ? 'var(--dim)' : hover ? 'var(--danger)' : 'var(--muted)',
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              cursor: inUse ? 'default' : 'pointer',
-              opacity: inUse ? 0.45 : 1
-            }}
+            className="panel-icon"
+            data-danger="true"
           >
             <Trash size={14} />
           </button>
@@ -215,7 +206,6 @@ export function Volumes(): React.ReactElement {
   const closeDialog = useStore((s) => s.closeDialog)
   const refreshVolumes = useStore((s) => s.refreshVolumes)
   const removeOrphanVolumes = useStore((s) => s.removeOrphanVolumes)
-  const [refreshHover, setRefreshHover] = React.useState(false)
 
   const all = volumes ?? []
   // Biggest first inside each group: the reason anyone opens this dialog is
@@ -227,7 +217,7 @@ export function Volumes(): React.ReactElement {
   const orphanTotal = totalLabel(orphans)
 
   return (
-    <Overlay onClose={busy ? (): void => {} : closeDialog}>
+    <Overlay onClose={busy ? (): void => {} : closeDialog} center>
       <Panel width={560}>
         <div style={{ padding: '20px 24px 18px 24px', flex: 'none' }}>
           <div
@@ -271,20 +261,7 @@ export function Volumes(): React.ReactElement {
             <button
               title="Measure again"
               onClick={() => void refreshVolumes()}
-              onMouseEnter={() => setRefreshHover(true)}
-              onMouseLeave={() => setRefreshHover(false)}
-              style={{
-                width: 28,
-                height: 28,
-                border: 0,
-                background: refreshHover ? 'var(--card2)' : 'transparent',
-                color: refreshHover ? 'var(--fg)' : 'var(--muted)',
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                cursor: 'pointer',
-                flex: 'none'
-              }}
+              className="panel-icon"
             >
               <Refresh />
             </button>
@@ -335,10 +312,12 @@ export function Volumes(): React.ReactElement {
           </div>
         )}
 
-        <div style={{ flex: 'none', display: 'flex', borderTop: '1px solid var(--border)' }}>
+        <div className="dialog-actions">
+          <FooterButton disabled={busy} onClick={closeDialog}>
+            Close
+          </FooterButton>
           <FooterButton
             primary={orphans.length > 0}
-            height={48}
             disabled={busy || orphans.length === 0}
             onClick={() => void removeOrphanVolumes()}
           >
@@ -347,9 +326,6 @@ export function Volumes(): React.ReactElement {
               : orphans.length === 0
                 ? 'Nothing to reclaim'
                 : `Remove ${orphans.length} orphaned${orphanTotal ? ` · ${orphanTotal}` : ''}`}
-          </FooterButton>
-          <FooterButton height={48} disabled={busy} onClick={closeDialog}>
-            Close
           </FooterButton>
         </div>
       </Panel>

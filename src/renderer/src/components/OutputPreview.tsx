@@ -26,7 +26,7 @@ function sameRead(prev: OutputFileRead | null, next: OutputFileRead): boolean {
 }
 
 const smallBtn: React.CSSProperties = {
-  height: 26,
+  height: 30,
   padding: '0 9px',
   border: '1px solid var(--border-strong)',
   background: 'transparent',
@@ -210,19 +210,9 @@ export function OutputPreview({ path }: { path: string }): React.ReactElement {
                   close()
                   void deleteOutputPath(path)
                 }}
-                style={{
-                  marginLeft: 'auto',
-                  width: 26,
-                  height: 26,
-                  padding: 0,
-                  border: 0,
-                  background: 'transparent',
-                  color: 'var(--muted)',
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                  cursor: 'pointer'
-                }}
+                className="panel-icon"
+                data-danger="true"
+                style={{ marginLeft: 'auto' }}
               >
                 <Trash size={14} />
               </button>

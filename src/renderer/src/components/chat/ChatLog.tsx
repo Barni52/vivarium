@@ -110,6 +110,7 @@ function Line({
 }): React.ReactElement {
   return (
     <div
+      className={band ? 'user-turn' : role === 'claude' ? 'assistant-turn' : undefined}
       style={{
         // Two more px of air top and bottom inside the wash; the sides stay on
         // ROW_PAD so the text keeps the column edge every other row is on.

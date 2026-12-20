@@ -1,5 +1,6 @@
 import React from 'react'
 import { useSessions } from '../useSessions'
+import { useGroups } from '../Workflows'
 import type { OutputNode } from '@shared/types'
 import { useStore } from '../../state/store'
 import { ACCENT } from '../../theme'
@@ -46,20 +47,29 @@ function useItems(): Item[] {
   const tree = useStore((s) => s.outputTree)
   const files = React.useMemo(() => outputItems(tree), [tree])
   const sessions = useSessions()
+  const groups = useGroups()
   return React.useMemo(() => {
     const s = useStore.getState()
+    const workflows = new Map<string, string[]>()
+    for (const g of groups)
+      if (g.id !== 'other')
+        for (const id of g.members) {
+          workflows.set(id, [...(workflows.get(id) ?? []), g.name])
+        }
     return [
       ...sessions.map(({ session, detail, tag, attention, starred }): Item => ({
         id: session.id,
         name: session.name,
-        detail,
+        detail: [detail, ...(workflows.get(session.id) ?? [])].join(' · '),
         tag: starred ? '★ ' + tag : tag,
         scope: attention ? 'Attention' : 'All',
         icon: <TypeIcon type={session.type} color={ACCENT[session.type]} />,
         run: () => s.select(session.id)
       })),
       action('Workspace overview', s.showOverview, 'Ctrl + Shift + H'),
+      action('Next session needing attention', s.nextAttention, 'Ctrl + Shift + J'),
       action('New session', s.chooseProject),
+      action('New workflow', () => s.editWorkflow(), 'Create a lead chat in a project'),
       action('Appearance', s.openAppearance, 'Themes and density'),
       action('Keyboard shortcuts', s.openShortcuts),
       action('Search conversations', s.openTranscriptSearch, 'Full transcript search'),
@@ -75,7 +85,7 @@ function useItems(): Item[] {
       })),
       ...files
     ]
-  }, [projects, sessions, files])
+  }, [projects, sessions, files, groups])
 }
 
 const clip: React.CSSProperties = { whiteSpace: 'nowrap', textOverflow: 'ellipsis', overflow: 'hidden' }
@@ -138,7 +148,7 @@ export function Launcher(): React.ReactElement {
 
   return (
     <Overlay onClose={close}>
-      <Panel width={600}>
+      <Panel width={600} inset={88}>
         <div
           role="dialog"
           aria-modal="true"

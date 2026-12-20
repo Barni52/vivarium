@@ -1,6 +1,7 @@
 import React from 'react'
 import { useStore } from './state/store'
 import { TitleBar } from './components/TitleBar'
+import { WorkflowEditor } from './components/Workflows'
 import { Sidebar } from './components/Sidebar'
 import { TerminalHost } from './components/TerminalHost'
 import { OutputPanel, OUTPUT_MIN_SPACE } from './components/OutputPanel'
@@ -41,13 +42,49 @@ export function App(): React.ReactElement {
   // automatically when Output closes or the window widens.
   const width = useStore((s) => s.sidebarWidth)
   const fits = React.useMemo(() => window.matchMedia(`(min-width: ${width + OUTPUT_MIN_SPACE}px)`), [width])
-  const subscribe = React.useCallback((change: () => void) => {
-    fits.addEventListener('change', change)
-    return () => fits.removeEventListener('change', change)
-  }, [fits])
+  const subscribe = React.useCallback(
+    (change: () => void) => {
+      fits.addEventListener('change', change)
+      return () => fits.removeEventListener('change', change)
+    },
+    [fits]
+  )
   const wide = React.useSyncExternalStore(subscribe, () => fits.matches)
-  const autoHide = outputOpen && !wide
+  const [windowWidth, setWindowWidth] = React.useState(window.innerWidth)
+  React.useEffect(() => {
+    const update = () => setWindowWidth(window.innerWidth)
+    window.addEventListener('resize', update)
+    return () => window.removeEventListener('resize', update)
+  }, [])
+  const splitWide = windowWidth >= width + 686
+  const split = useStore((s) => !!s.companion)
+  const autoHide = (outputOpen && !wide) || (split && !splitWide)
   const showSidebar = !sidebarCollapsed && !autoHide
+  // At laptop widths, let the user reach a different workflow without
+  // dismantling the pair of sessions underneath it.
+  const [drawer, setDrawer] = React.useState(false)
+  const floating = drawer && autoHide
+  const sessionArea = React.useRef<HTMLDivElement>(null)
+  React.useLayoutEffect(() => {
+    if (sessionArea.current) sessionArea.current.inert = floating
+  }, [floating])
+  const toggleSidebar = React.useCallback(() => {
+    if (autoHide) setDrawer((open) => !open)
+    else useStore.getState().toggleSidebar()
+  }, [autoHide])
+  React.useEffect(() => {
+    if (!floating) {
+      setDrawer(false)
+      return
+    }
+    const nav = document.querySelector('.sidebar-drawer')
+    const search = nav?.querySelector<HTMLInputElement>('.workflow-tools input')
+    if (search) search.select()
+    else nav?.querySelector<HTMLElement>('.sidebar-switch button[aria-pressed=true]')?.focus()
+    return useStore.subscribe((state, last) => {
+      if (state.recentSessions !== last.recentSessions || state.dialog !== last.dialog) setDrawer(false)
+    })
+  }, [floating])
   const cycleTheme = useStore((s) => s.cycleTheme)
   const compact = useStore((s) => s.compact)
 
@@ -72,7 +109,25 @@ export function App(): React.ReactElement {
     const onKey = (e: KeyboardEvent): void => {
       if (e.target instanceof Element && e.target.closest('dialog.flyout')) return
       const state = useStore.getState()
+      if (floating && e.key === 'Escape' && !state.dialog && !state.contextMenu && !e.isComposing) {
+        e.preventDefault()
+        e.stopPropagation()
+        setDrawer(false)
+        return
+      }
       if (!state.dialog && !state.contextMenu && !e.isComposing && e.ctrlKey && !e.altKey && !e.metaKey) {
+        if (e.shiftKey && e.code === 'KeyJ') {
+          e.preventDefault()
+          e.stopPropagation()
+          if (!e.repeat) state.nextAttention()
+          return
+        }
+        if (e.shiftKey && e.code === 'KeyE') {
+          e.preventDefault()
+          e.stopPropagation()
+          if (!e.repeat) toggleSidebar()
+          return
+        }
         const home = e.shiftKey && e.code === 'KeyH'
         if (home || (!e.shiftKey && e.code === 'Tab')) {
           e.preventDefault()
@@ -97,7 +152,7 @@ export function App(): React.ReactElement {
     }
     window.addEventListener('keydown', onKey, true)
     return () => window.removeEventListener('keydown', onKey, true)
-  }, [cycleTheme])
+  }, [cycleTheme, toggleSidebar, floating])
 
   React.useEffect(() => {
     // debug handle for automated smoke tests / DevTools inspection
@@ -208,13 +263,24 @@ export function App(): React.ReactElement {
         lineHeight: 1.45
       }}
     >
-      <TitleBar autoHide={autoHide} />
-      <div style={{ flex: 1, display: 'flex', minHeight: 0 }}>
-        {showSidebar && <Sidebar />}
-        <TerminalHost />
-        {outputOpen && <OutputPanel sidebar={showSidebar ? width : 0} />}
+      <TitleBar toggleSidebar={toggleSidebar} />
+      <div style={{ flex: 1, display: 'flex', minHeight: 0, position: 'relative' }}>
+        <div
+          className={floating ? 'sidebar-drawer' : undefined}
+          style={{ display: floating ? 'flex' : showSidebar ? 'contents' : 'none' }}
+          onPointerDown={(e) => {
+            if (floating && e.target === e.currentTarget) setDrawer(false)
+          }}
+        >
+          <Sidebar />
+        </div>
+        <div style={{ display: 'contents' }} ref={sessionArea}>
+          <TerminalHost />
+          {outputOpen && <OutputPanel sidebar={showSidebar ? width : 0} />}
+        </div>
       </div>
 
+      {dialog === 'workflow' && <WorkflowEditor />}
       {dialog === 'addProject' && <AddProject />}
       {dialog === 'settings' && <ProjectSettings />}
       {dialog === 'addSession' && <AddSessionPopover />}
@@ -228,7 +294,9 @@ export function App(): React.ReactElement {
       {dialog === 'volumes' && <Volumes />}
       {dialog === 'searchTranscripts' && <TranscriptSearch />}
       {dialog === 'launcher' && <Launcher />}
-      {(dialog === 'appearance' || dialog === 'chooseProject') && <WorkspaceDialog appearance={dialog === 'appearance'} />}
+      {(dialog === 'appearance' || dialog === 'chooseProject') && (
+        <WorkspaceDialog appearance={dialog === 'appearance'} />
+      )}
       {dialog === 'shortcuts' && <Shortcuts />}
       <ContextMenu />
     </div>

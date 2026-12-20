@@ -8,6 +8,7 @@ export const CH = {
   updateProject: 'project:update',
   deleteProject: 'project:delete',
   addSession: 'session:add',
+  changeWorkflow: 'workflow:change',
   renameSession: 'session:rename',
   removeSession: 'session:remove',
   // A config change *main* made rather than the renderer — the chat auto-titler

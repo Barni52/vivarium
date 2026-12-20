@@ -60,19 +60,16 @@ export function ConfirmMove(): React.ReactElement | null {
             </div>
           )}
         </div>
-        <div style={{ display: 'flex', borderTop: '1px solid var(--border)' }}>
-          {/* danger only when something is actually being cut off; a dead session
-              moving is an ordinary confirm */}
+        <div className="dialog-actions">
+          <FooterButton onClick={closeDialog}>
+            Cancel
+          </FooterButton>
           <FooterButton
-            height={48}
             danger={target.live}
             primary={!target.live}
             onClick={confirmMoveSession}
           >
             Move session
-          </FooterButton>
-          <FooterButton height={48} onClick={closeDialog}>
-            Cancel
           </FooterButton>
         </div>
       </Panel>

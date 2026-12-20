@@ -41,6 +41,7 @@ import type {
   VolumeReport
 } from '@shared/types'
 import { DEFAULT_EFFORT } from '@shared/models'
+import { readWorkflows, type WorkflowChange } from '@shared/workflows'
 import { canMoveSession, isDiffBase, isHostProject, projectHolds } from '@shared/projects'
 import { ConfigStore } from './config'
 import { DockerService, SNIPPET_AFTER, SNIPPET_BEFORE, snippetOf } from './docker'
@@ -600,7 +601,8 @@ export function registerIpc(win: BrowserWindow, store: ConfigStore): void {
     projectId: string,
     type: SessionType,
     name: string,
-    { model, effort, folderId, createdBy }: NewChatOptions = {}
+    { model, effort, folderId, createdBy }: NewChatOptions = {},
+    asWorkflowLead = false
   ): Promise<{ config: Config; session: Session | null }> {
     const id = randomUUID()
     // Both agent kinds get a second UUID pinned as Claude Code's conversation id
@@ -635,14 +637,59 @@ export function registerIpc(win: BrowserWindow, store: ConfigStore): void {
           folderId: folderId && p.folders?.some((f) => f.id === folderId) ? folderId : undefined,
           createdBy
         })
+        // The workflow and its lead must reach disk together. A newly opened
+        // chat can initialize MCP before the renderer receives another update.
+        if (asWorkflowLead) {
+          cfg.workflows ??= []
+          cfg.workflows.unshift({
+            id: randomUUID(),
+            name,
+            lead: id,
+            sessions: [],
+            projects: [],
+            folders: []
+          })
+        }
       }
       return cfg
     })
-    const session = config.projects
-      .find((p) => p.id === projectId)
-      ?.sessions.find((s) => s.id === id)
+    const session = config.projects.find((p) => p.id === projectId)?.sessions.find((s) => s.id === id)
     return { config, session: session ?? null }
   }
+
+  ipcMain.handle(
+    CH.changeWorkflow,
+    async (_e, change: WorkflowChange): Promise<{ config: Config; lead?: string }> => {
+      if (change.kind === 'create') {
+        const name = change.name.trim()
+        if (!name) throw new Error('Choose a workflow name.')
+        const { config, session } = await createSession(change.projectId, 'chat', name, {}, true)
+        if (!session) throw new Error('Project unavailable. Choose another project.')
+        return { config, lead: session.id }
+      }
+      // Apply one edit to the latest file so a sibling's changes survive.
+      const config = await store.mutate((cfg) => {
+        if (change.kind === 'import') {
+          cfg.workflows ??= readWorkflows(change.workflows)
+        } else if (change.kind === 'remove') {
+          cfg.workflows = cfg.workflows?.filter((w) => w.id !== change.id) ?? []
+        } else if (change.kind === 'save') {
+          const draft = change.workflow
+          const [value] = readWorkflows([{ ...draft, id: draft.id || randomUUID(), name: draft.name.trim() }])
+          if (!value?.name) throw new Error('Invalid workflow.')
+          if (value.lead && !cfg.projects.some((p) => p.sessions.some((s) => s.id === value.lead)))
+            throw new Error('The lead session is no longer available.')
+          cfg.workflows ??= []
+          const index = cfg.workflows.findIndex((w) => w.id === value.id)
+          if (!draft.id) cfg.workflows.unshift(value)
+          else if (index >= 0) cfg.workflows[index] = value
+          else throw new Error('This workflow was removed in another window.')
+        }
+        return cfg
+      })
+      return { config }
+    }
+  )
 
   ipcMain.handle(
     CH.addSession,

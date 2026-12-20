@@ -3,7 +3,7 @@ import type { Project, Session } from '@shared/types'
 import { isHostProject } from '@shared/projects'
 import { useStore } from '../state/store'
 import { ACCENT, MONO, typeLabel } from '../theme'
-import { TypeIcon } from './Icons'
+import { Close, TypeIcon } from './Icons'
 import { Workspace } from './Workspace'
 import { Elapsed, formatElapsed } from './Elapsed'
 import { HeldElsewhere } from './HeldElsewhere'
@@ -75,7 +75,7 @@ export function TerminalHost(): React.ReactElement {
   const states = useStore((s) => s.states)
   // Which sessions still have a pty. Read here because unmounting a terminal
   // destroys its scrollback, so the container probe alone must not decide it
-  // (see the third clause of `toRender` below).
+  // (see the third clause of `liveViews` below).
   const live = useStore((s) => s.live)
 
   const allSessions = projects.flatMap((p) => p.sessions.map((s) => ({ project: p, session: s })))
@@ -110,163 +110,174 @@ export function TerminalHost(): React.ReactElement {
   // by adding a type branch.
   const onHost = (project: Project, session: Session): boolean =>
     session.type === 'host-shell' || isHostProject(project)
-  const toRender = allSessions.filter(
+  const companion = useStore((s) => s.companion)
+  const rightActive = useStore((s) => s.focusRight)
+  const endSplit = useStore((s) => s.endSplit)
+  const select = useStore((s) => s.select)
+  const root = React.useRef<HTMLDivElement>(null)
+  const [ratio, setRatio] = React.useState(0.5)
+  const [available, setAvailable] = React.useState(0)
+  React.useLayoutEffect(() => {
+    const el = root.current!
+    const ro = new ResizeObserver(() => setAvailable(el.clientWidth))
+    ro.observe(el)
+    setAvailable(el.clientWidth)
+    return () => ro.disconnect()
+  }, [])
+  // Switching via Ctrl+Tab must not leave the caret in the other visible
+  // pane. Pointer focus already lands in the intended editor.
+  React.useEffect(() => {
+    const el = root.current
+    if (!selected || !el) return
+    const state = useStore.getState()
+    const lead = state.config.workflows?.some((w) => w.lead === selected)
+    const fromOtherPane = document.activeElement?.closest('.session-pane[data-active=false]')
+    if (state.dialog || (!lead && !fromOtherPane)) return
+    if (lead && document.activeElement?.closest('.session-pane[data-active=true]')) return
+    el.querySelector<HTMLTextAreaElement>('.session-pane[data-active=true] .draft-field textarea')?.focus({
+      preventScroll: true
+    })
+  }, [selected])
+  const split = !!companion && !!selected && available >= 686
+  const bounded = (px: number): number => Math.min(available - 343, Math.max(343, px))
+  const edge = bounded(available * ratio)
+  const resize = (px: number): void => setRatio(bounded(px) / available)
+  const liveViews = allSessions.filter(
     ({ project, session }) =>
-      onHost(project, session) || !!states[project.id]?.running || !!live[session.id]
+      onHost(project, session) ||
+      !!states[project.id]?.running ||
+      !!live[session.id] ||
+      selected === session.id ||
+      (split && companion === session.id)
   )
 
-  const sel = allSessions.find(({ session }) => session.id === selected)
-  const running = sel ? !!states[sel.project.id]?.running : false
-  const selOnHost = !!sel && onHost(sel.project, sel.session)
-  const mini = sel ? (selOnHost ? 'host' : running ? 'running' : 'stopped') : ''
-  // A selected agent/container session whose container is stopped shows the
-  // "start the container" placeholder instead of a terminal (opening one must
-  // not auto-start the container — see main/ipc.ts openSession). Nothing that
-  // runs on the host has a container to be stopped.
-  const selBlocked = !!sel && !selOnHost && !running
-  const heldAgent = useStore((s) => !!sel && sel.session.type === 'agent' && !!s.elsewhere[sel.session.id])
-
   return (
+    <div ref={root} data-terminal-host className="session-canvas">
+      {/* Never change a session's key or parent when splitting. The xterm canvas,
+          scrollback, pending input and the chat's draft all live in that subtree. */}
+      {liveViews.map(({ project, session }) => {
+        const active = session.id === selected
+        const visible = active || (split && session.id === companion)
+        const right = split && visible && active === rightActive
+        const host = onHost(project, session)
+        const stopped = !host && !states[project.id]?.running
+        const mounted = !stopped || !!live[session.id]
+        return (
+          <section
+            key={project.id + ':' + session.id}
+            className="session-pane"
+            data-active={active}
+            data-split={split}
+            aria-label={project.name + ' / ' + session.name}
+            style={{
+              visibility: visible ? 'visible' : 'hidden',
+              left: right ? edge + 3 : 0,
+              right: split && visible && !right ? available - edge + 3 : 0
+            }}
+            onPointerDownCapture={() => {
+              if (visible && !active) select(session.id)
+            }}
+            onFocusCapture={() => {
+              if (visible && !active) select(session.id)
+            }}
+          >
+            {visible && (split || session.type !== 'chat' || companion) && (
+              <div className="pane-bar">
+                <TypeIcon type={session.type} color={ACCENT[session.type]} />
+                <strong title={session.name}>{session.name}</strong>
+                <span title={project.basePath}>
+                  {project.name}
+                  {split && (host ? ' · Host' : ' · Container')}
+                </span>
+                <div style={{ flex: 1 }} />
+                {session.type === 'agent' && <AgentStatus sessionId={session.id} />}
+                {companion ? (
+                  <>
+                    {!split && <span title="Widen the workspace to see both sessions">Split paused</span>}
+                    <button
+                      title="Close this pane · Session keeps running"
+                      onClick={() => {
+                        const current = useStore.getState()
+                        const other =
+                          current.selectedSessionId === session.id
+                            ? current.companion
+                            : current.selectedSessionId
+                        endSplit()
+                        if (other) select(other)
+                      }}
+                    >
+                      <Close size={14} />
+                    </button>
+                  </>
+                ) : (
+                  <span>{host ? 'Host' : stopped ? 'Stopped' : 'Running'}</span>
+                )}
+              </div>
+            )}
+            <div className="pane-body" key="content">
+              {mounted &&
+                (session.type === 'chat' ? (
+                  <ChatView project={project} session={session} visible={visible} />
+                ) : (
+                  <TerminalView project={project} session={session} visible={visible} />
+                ))}
+              {visible && stopped && <StoppedPlaceholder project={project} session={session} />}
+              {visible && session.type === 'agent' && <AgentOwner id={session.id} />}
+            </div>
+          </section>
+        )
+      })}
+      {split && (
+        <div
+          role="separator"
+          aria-label="Pane widths"
+          aria-orientation="vertical"
+          tabIndex={0}
+          aria-valuemin={343}
+          aria-valuemax={available - 343}
+          aria-valuenow={Math.round(edge)}
+          className="pane-divider"
+          style={{ left: edge - 3 }}
+          title="Drag to resize · Double-click for equal widths"
+          onDoubleClick={() => setRatio(0.5)}
+          onPointerDown={(e) => {
+            e.preventDefault()
+            e.currentTarget.setPointerCapture(e.pointerId)
+          }}
+          onPointerMove={(e) => {
+            if (e.currentTarget.hasPointerCapture(e.pointerId))
+              resize(e.clientX - root.current!.getBoundingClientRect().left)
+          }}
+          onKeyDown={(e) => {
+            if (e.key === 'Home') setRatio(0.5)
+            if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') {
+              e.preventDefault()
+              resize(edge + (e.key === 'ArrowRight' ? 24 : -24))
+            }
+          }}
+        />
+      )}
+      {!selected && <Workspace />}
+    </div>
+  )
+}
+
+function AgentOwner({ id }: { id: string }): React.ReactElement | null {
+  const elsewhere = useStore((s) => s.elsewhere[id])
+  return elsewhere ? (
     <div
       style={{
-        flex: 1,
-        display: 'flex',
-        flexDirection: 'column',
-        minWidth: 0,
+        position: 'absolute',
+        inset: 0,
+        display: 'grid',
+        placeItems: 'center',
+        padding: 40,
         background: 'var(--bg)'
       }}
     >
-      {/* Header — only a selected session has one to show, and a chat brings its
-          own (the mode chip, the model chip and the context meter have nowhere
-          else to live). */}
-      {sel && sel.session.type !== 'chat' && (
-        <div
-          style={{
-            flex: 'none',
-            height: 'var(--section)',
-            display: 'flex',
-            alignItems: 'center',
-            gap: 9,
-            padding: '0 16px',
-            background: 'var(--bg)',
-            // The header and the terminal under it are the same surface, so the
-            // line between them is the only thing saying where one ends — it has
-            // to be --border, the hairline that is *visible* on the page fill,
-            // not the softer edge a panel can afford.
-            borderBottom: '1px solid var(--border)'
-          }}
-        >
-          {/* the type's own glyph rather than a colored dot — it says *what*
-              this session is, not just that it has a color */}
-          <span
-            title={typeLabel(sel.session.type)}
-            style={{ flex: 'none', display: 'flex', color: ACCENT[sel.session.type] }}
-          >
-            <TypeIcon type={sel.session.type} size={14} />
-          </span>
-          {/* Ellipsised rather than wrapped: the Output
-              panel can leave it 320 wide. */}
-          <span
-            style={{
-              minWidth: 0,
-              fontSize: 14,
-              fontWeight: 600,
-              color: 'var(--fg)',
-              whiteSpace: 'nowrap',
-              overflow: 'hidden',
-              textOverflow: 'ellipsis'
-            }}
-          >
-            {sel.session.name}
-          </span>
-          <span
-            style={{
-              minWidth: 0,
-              fontSize: 11.5,
-              color: 'var(--dim)',
-              whiteSpace: 'nowrap',
-              overflow: 'hidden',
-              textOverflow: 'ellipsis'
-            }}
-          >
-            {sel.project.name}
-          </span>
-          <div style={{ flex: 1 }} />
-          <div style={{ display: 'flex', alignItems: 'center', gap: 9, flex: 'none', whiteSpace: 'nowrap' }}>
-            {sel.session.type === 'agent' && <AgentStatus sessionId={sel.session.id} />}
-            <span
-              style={{
-                fontSize: 11.5,
-                color: 'var(--dim)',
-                fontFamily: MONO
-              }}
-            >
-              {mini}
-            </span>
-          </div>
-        </div>
-      )}
-
-      {/* Terminal body — one persistent xterm per live session. It renders even
-          with nothing selected, and Overview sits above it. The views in
-          here are what open the ptys, so a body that only existed once something
-          was selected would mean nothing ever came up on its own. Hidden terminals use
-          visibility:hidden, which keeps their layout, so they still fit correctly
-          behind the overlay. */}
-      {/* data-terminal-host lets the context-menu catcher detect a click
-          that lands in here and re-focus the visible terminal (ContextMenu). */}
-      <div data-terminal-host style={{ flex: 1, position: 'relative', minHeight: 0 }}>
-        {/* Keyed by project *and* session: a session dragged to another project
-            has to re-exec into that project's container, and the remount is what
-            reopens it there — it also re-captures `project` for the
-            container-output filter and the /clip paste dir. It drops that
-            terminal's scrollback: the guard elsewhere is against an *incidental*
-            docker-probe blip, whereas a move deliberately ends that pty, and for
-            an agent `claude --resume` re-renders the conversation itself. A chat
-            fares better — its log is the transcript, which every container reads
-            from the same path — but it does lose the composer draft.
-            The chat surface sits *beside* the terminal views, never in place of
-            them: those views are what hold the ptys. */}
-        {toRender.map(({ project, session }) =>
-          session.type === 'chat' ? (
-            <ChatView
-              key={`${project.id}:${session.id}`}
-              project={project}
-              session={session}
-              visible={session.id === selected}
-            />
-          ) : (
-            <TerminalView
-              key={`${project.id}:${session.id}`}
-              project={project}
-              session={session}
-              visible={session.id === selected}
-            />
-          )
-        )}
-        {selBlocked && sel && <StoppedPlaceholder project={sel.project} session={sel.session} />}
-        {/* A chat says this over its composer, with its log still readable. An
-            agent's terminal has nothing to show until it has a pty, so here it is
-            the whole body — over the view, which has to stay mounted to open one. */}
-        {heldAgent && sel && (
-          <div
-            style={{
-              position: 'absolute',
-              inset: 0,
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              padding: 40,
-              background: 'var(--bg)'
-            }}
-          >
-            <HeldElsewhere sessionId={sel.session.id} kind="agent" />
-          </div>
-        )}
-        {!sel && <Workspace />}
-      </div>
+      <HeldElsewhere sessionId={id} kind="agent" />
     </div>
-  )
+  ) : null
 }
 
 // Shown in the terminal body when a selected agent/container session's
@@ -326,23 +337,14 @@ function StoppedPlaceholder({
       <div style={{ display: 'flex', flexDirection: 'column', gap: 7, alignItems: 'center' }}>
         <div style={{ fontSize: 15, fontWeight: 600, color: 'var(--fg)' }}>Container stopped</div>
         <div style={{ fontSize: 12.5, color: 'var(--muted)', maxWidth: 380, lineHeight: 1.55 }}>
-          Start <b style={{ color: 'var(--fg)' }}>{project.name}</b>’s container to open this{' '}
-          {kind}.
+          Start <b style={{ color: 'var(--fg)' }}>{project.name}</b>’s container to open this {kind}.
         </div>
       </div>
       <button
         onClick={() => void start()}
         disabled={starting}
-        style={{
-          height: 34,
-          padding: '0 18px',
-          background: starting ? 'var(--card2)' : 'var(--accent)',
-          color: starting ? 'var(--dim)' : 'var(--accent-fg)',
-          border: 0,
-          fontSize: 12.5,
-          fontWeight: 500,
-          cursor: starting ? 'default' : 'pointer'
-        }}
+        className="control-button"
+        data-tone="primary"
       >
         {starting ? 'Starting…' : 'Start container'}
       </button>

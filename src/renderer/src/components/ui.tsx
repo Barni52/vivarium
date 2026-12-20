@@ -1,7 +1,7 @@
 import React from 'react'
 import { MONO } from '../theme'
 
-// Small shared dialog primitives styled from the mockup.
+// Shared dialog and panel controls.
 
 export const overlayStyle: React.CSSProperties = {
   position: 'absolute',
@@ -49,9 +49,9 @@ export function Overlay({
           onClose()
         }
         if (e.key !== 'Tab') return
-        const fields = Array.from(e.currentTarget.querySelectorAll<HTMLElement>(
-          'button,input,textarea,select,a[href],[tabindex]'
-        )).filter((el) => el.tabIndex >= 0 && !el.matches(':disabled') && el.getClientRects().length)
+        const fields = Array.from(
+          e.currentTarget.querySelectorAll<HTMLElement>('button,input,textarea,select,a[href],[tabindex]')
+        ).filter((el) => el.tabIndex >= 0 && !el.matches(':disabled') && el.getClientRects().length)
         const next = e.shiftKey ? fields.at(-1) : fields[0]
         if (!next || e.target === e.currentTarget || e.target === (e.shiftKey ? fields[0] : fields.at(-1))) {
           e.preventDefault()
@@ -72,9 +72,11 @@ export function Overlay({
 
 export function Panel({
   width = 560,
-  children
+  children,
+  inset = 48
 }: {
   width?: number
+  inset?: number
   children: React.ReactNode
 }): React.ReactElement {
   return (
@@ -85,12 +87,13 @@ export function Panel({
         maxWidth: 'calc(100vw - 40px)',
         background: 'var(--panel)',
         border: '1px solid var(--border)',
-        borderRadius: 'var(--radius)',
+        borderRadius: 'var(--radius-panel)',
+        overflow: 'auto',
         boxShadow: '0 24px 60px -20px var(--shadow)',
         animation: 'vdlg .16s ease',
         display: 'flex',
         flexDirection: 'column',
-        maxHeight: 'calc(100vh - 110px)'
+        maxHeight: `calc(100vh - ${inset}px)`
       }}
     >
       {children}
@@ -121,7 +124,7 @@ export function FooterButton({
   disabled,
   onClick,
   children,
-  height = 52
+  height
 }: {
   primary?: boolean
   danger?: boolean
@@ -130,34 +133,13 @@ export function FooterButton({
   children: React.ReactNode
   height?: number
 }): React.ReactElement {
-  const [hover, setHover] = React.useState(false)
-  const lit = hover && !disabled
-  // A filled button brightens; an unfilled one takes the row fill. Neither has a
-  // second colour of its own — see the "Add project" button for the argument.
-  const filled = primary || danger
-  const bg = danger ? 'var(--danger)' : primary ? 'var(--accent)' : lit ? 'var(--sel)' : 'transparent'
   return (
     <button
+      className="control-button"
+      data-tone={danger ? 'danger' : primary ? 'primary' : undefined}
       onClick={onClick}
       disabled={disabled}
-      onMouseEnter={() => setHover(true)}
-      onMouseLeave={() => setHover(false)}
-      style={{
-        flex: 1,
-        height,
-        border: 0,
-        borderRadius: 0,
-        background: bg,
-        filter: lit && filled ? 'brightness(1.12)' : 'none',
-        transition: 'filter .12s,background-color .12s',
-        color: danger ? 'var(--danger-fg)' : primary ? 'var(--accent-fg)' : 'var(--muted)',
-        fontSize: 12.5,
-        fontWeight: filled ? 500 : 400,
-        // Dim rather than grey out: the label still has to be readable, since
-        // it's usually explaining *why* it's unavailable.
-        opacity: disabled ? 0.45 : 1,
-        cursor: disabled ? 'default' : 'pointer'
-      }}
+      style={{ minHeight: height }}
     >
       {children}
     </button>
@@ -171,30 +153,12 @@ export function ImageToggle({
   value: 'slim' | 'full'
   onChange: (v: 'slim' | 'full') => void
 }): React.ReactElement {
-  const cell = (active: boolean): React.CSSProperties => ({
-    flex: 1,
-    border: 0,
-    borderRadius: 0,
-    background: active ? 'var(--accent)' : 'transparent',
-    color: active ? 'var(--accent-fg)' : 'var(--muted)',
-    fontSize: 12.5,
-    cursor: 'pointer',
-    fontWeight: 500
-  })
   return (
-    <div
-      style={{
-        display: 'flex',
-        border: '1px solid var(--border-strong)',
-        borderRadius: 'var(--radius-sm)',
-        overflow: 'hidden',
-        height: 38
-      }}
-    >
-      <button style={cell(value === 'slim')} onClick={() => onChange('slim')}>
+    <div role="group" aria-label="Image variant" className="image-toggle">
+      <button aria-pressed={value === 'slim'} onClick={() => onChange('slim')}>
         Slim
       </button>
-      <button style={{ ...cell(value === 'full'), borderLeft: '1px solid var(--border-strong)' }} onClick={() => onChange('full')}>
+      <button aria-pressed={value === 'full'} onClick={() => onChange('full')}>
         Full
       </button>
     </div>
@@ -212,24 +176,7 @@ export function PanelBtn({
   children: React.ReactNode
 }): React.ReactElement {
   return (
-    <button
-      title={title}
-      aria-label={title}
-      onClick={onClick}
-      style={{
-        width: 24,
-        height: 24,
-        flex: 'none',
-        padding: 0,
-        border: 0,
-        background: 'transparent',
-        color: 'var(--muted)',
-        display: 'flex',
-        alignItems: 'center',
-        justifyContent: 'center',
-        cursor: 'pointer'
-      }}
-    >
+    <button title={title} aria-label={title} onClick={onClick} className="panel-icon">
       {children}
     </button>
   )

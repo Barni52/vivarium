@@ -74,6 +74,10 @@ export function SessionRow({ project, session }: { project: Project; session: Se
     e.preventDefault()
     e.stopPropagation()
     openContextMenu(e.clientX, e.clientY, [
+      ...(useStore.getState().selectedSessionId && !selected ? [{
+        label:'Open beside current session',
+        onSelect:()=>useStore.getState().splitWith(session.id)
+      }]:[]),
       {
         label: starred ? 'Unstar session' : 'Star session',
         icon: <Star size={14} weight={starred ? 'fill' : 'regular'} />,

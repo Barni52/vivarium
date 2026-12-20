@@ -19,8 +19,8 @@ export interface SessionItem {
   rank: number
 }
 
-// One index for Overview and Quick open. Subscribe only while one is mounted,
-// and use stable question arrays so streaming tokens never sort the list.
+// Shared by Workflows, Overview and Quick open. Subscribe to stable question
+// arrays so streaming tokens never sort the list.
 export function useSessions(): SessionItem[] {
   const projects = useStore((s) => s.config.projects)
   const active = useStore((s) => s.selectedSessionId)

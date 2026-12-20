@@ -12,8 +12,6 @@ export function ProjectSettings(): React.ReactElement | null {
   const saveSettings = useStore((s) => s.saveSettings)
   const restart = useStore((s) => s.restart)
   const requestDeleteProject = useStore((s) => s.requestDeleteProject)
-  const [restartHover, setRestartHover] = React.useState(false)
-  const [deleteHover, setDeleteHover] = React.useState(false)
 
   if (!st) return null
   const slim = st.image === 'slim'
@@ -30,46 +28,30 @@ export function ProjectSettings(): React.ReactElement | null {
   }
 
   return (
-    <Overlay onClose={closeDialog}>
+    <Overlay onClose={closeDialog} center>
       <Panel>
         <div style={{ padding: '20px 24px 4px 24px', flex: 'none' }}>
-          <div
-            style={{
-              fontSize: 11.5,
-              letterSpacing: '.6px',
-              textTransform: 'uppercase',
-              color: 'var(--dim)',
-              marginBottom: 6
-            }}
-          >
-            Project settings
-          </div>
-          <div style={{ fontSize: 15, fontWeight: 600 }}>{st.name}</div>
+          <div style={{ fontSize: 18, fontWeight: 600 }}>Project settings</div>
         </div>
 
-        <div
-          style={{
-            padding: '16px 24px',
-            overflowY: 'auto',
-            overflowX: 'hidden',
-            display: 'flex',
-            flexDirection: 'column',
-            gap: 18
-          }}
-        >
+        <div className="project-fields">
           <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
             <label style={labelStyle}>Project name</label>
             <input value={st.name} onChange={(e) => setSt({ name: e.target.value })} style={fieldStyle()} />
           </div>
           <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
             <label style={labelStyle}>Base folder</label>
-            <input value={st.basePath} onChange={(e) => setSt({ basePath: e.target.value })} style={fieldStyle(true)} />
+            <input
+              value={st.basePath}
+              onChange={(e) => setSt({ basePath: e.target.value })}
+              style={fieldStyle(true)}
+            />
             {/* The consequence main acts on (see the updateProject handler),
                 said before Save rather than discovered after. */}
             {host && (
               <div style={{ fontSize: 11.5, color: 'var(--dim)', lineHeight: 1.5 }}>
-                Moving the folder starts its agents and chats on new conversations — Claude only
-                resumes a conversation from the folder it began in.
+                Moving the folder starts its agents and chats on new conversations — Claude only resumes a
+                conversation from the folder it began in.
               </div>
             )}
           </div>
@@ -90,8 +72,8 @@ export function ProjectSettings(): React.ReactElement | null {
             >
               <Monitor size={16} style={{ flex: 'none' }} />
               <span>
-                Host project — runs on Windows with no container. A project can’t be converted
-                between host and container; create a new one instead.
+                Host project — runs on Windows with no container. A project can’t be converted between host
+                and container; create a new one instead.
               </span>
             </div>
           )}
@@ -127,63 +109,40 @@ export function ProjectSettings(): React.ReactElement | null {
                     disabled={slim}
                     onChange={(e) => setSt({ port: e.target.value })}
                     placeholder={slim ? '—' : '4200'}
-                    style={{ ...fieldStyle(true), opacity: slim ? 0.5 : 1, cursor: slim ? 'not-allowed' : 'text' }}
+                    style={{
+                      ...fieldStyle(true),
+                      opacity: slim ? 0.5 : 1,
+                      cursor: slim ? 'not-allowed' : 'text'
+                    }}
                   />
                 </div>
               </div>
-
-              <button
-                onClick={() => restart(st.id)}
-                onMouseEnter={() => setRestartHover(true)}
-                onMouseLeave={() => setRestartHover(false)}
-                style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                  gap: 8,
-                  height: 40,
-                  border: '1px solid var(--border)',
-                  background: restartHover ? 'var(--input)' : 'transparent',
-                  borderColor: restartHover ? 'var(--dim)' : 'var(--border)',
-                  color: 'var(--fg)',
-                  fontSize: 12.5,
-                  cursor: 'pointer'
-                }}
-              >
-                <Restart />
-                Restart container
-              </button>
             </>
           )}
 
-          <button
-            onClick={() => requestDeleteProject(st.id, st.name)}
-            onMouseEnter={() => setDeleteHover(true)}
-            onMouseLeave={() => setDeleteHover(false)}
-            style={{
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              gap: 8,
-              height: 40,
-              border: '1px solid',
-              borderColor: deleteHover ? 'var(--danger)' : 'var(--border)',
-              background: deleteHover ? 'var(--danger-soft)' : 'transparent',
-              color: 'var(--danger)',
-              fontSize: 12.5,
-              cursor: 'pointer'
-            }}
-          >
-            <Trash />
-            Delete project
-          </button>
+          <div className="field-actions">
+            {!host && (
+              <button className="control-button" onClick={() => restart(st.id)}>
+                <Restart />
+                Restart container
+              </button>
+            )}
+            <button
+              className="control-button"
+              data-tone="quiet-danger"
+              onClick={() => requestDeleteProject(st.id, st.name)}
+            >
+              <Trash />
+              Delete project
+            </button>
+          </div>
         </div>
 
-        <div style={{ flex: 'none', display: 'flex', borderTop: '1px solid var(--border)' }}>
+        <div className="dialog-actions">
+          <FooterButton onClick={closeDialog}>Cancel</FooterButton>
           <FooterButton primary onClick={saveSettings}>
             Save changes
           </FooterButton>
-          <FooterButton onClick={closeDialog}>Cancel</FooterButton>
         </div>
       </Panel>
     </Overlay>

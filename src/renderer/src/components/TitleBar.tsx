@@ -1,13 +1,14 @@
 import React from 'react'
 import type { UsageLimit } from '@shared/types'
-import { PanelToggle, Search } from './Icons'
+import { Plus, Search } from './Icons'
+import { SquaresFour } from '@phosphor-icons/react/dist/csr/SquaresFour'
 import { Flyout } from './Flyout'
 import { Logo } from './Logo'
 import { useStore } from '../state/store'
 import { chipSummary } from '../claude'
 import { MONO } from '../theme'
-import { ArrowUUpLeft } from '@phosphor-icons/react/dist/csr/ArrowUUpLeft'
-import { SquaresFour } from '@phosphor-icons/react/dist/csr/SquaresFour'
+import { SidebarSimple } from '@phosphor-icons/react/dist/csr/SidebarSimple'
+import { SplitControl } from './Navigation'
 
 // Frameless custom title bar (mockup lines 308-322). The bar is draggable via
 // -webkit-app-region; buttons opt out so they stay clickable.
@@ -40,8 +41,8 @@ function WinButton({
         width: 42,
         height: '100%',
         border: 0,
-        borderRadius: 0,
-        background: hover ? hoverBg : 'transparent',
+        padding: 0,
+        background: 'transparent',
         color: hover && hoverColor ? hoverColor : 'var(--muted)',
         display: 'flex',
         alignItems: 'center',
@@ -50,7 +51,9 @@ function WinButton({
         ...noDrag
       }}
     >
-      {children}
+      <span className="window-icon" style={{ background: hover ? hoverBg : 'transparent' }}>
+        {children}
+      </span>
     </button>
   )
 }
@@ -315,81 +318,58 @@ function ClaudeChip(): React.ReactElement | null {
   )
 }
 
-export function TitleBar({ autoHide }: { autoHide: boolean }): React.ReactElement {
+export function TitleBar({ toggleSidebar }: { toggleSidebar: () => void }): React.ReactElement {
   const v = window.vivarium
-  const collapsed = useStore((s) => s.sidebarCollapsed)
-  const toggleSidebar = useStore((s) => s.toggleSidebar)
-  const closeOutput = useStore((s) => s.closeOutputPanel)
-  const sidebarTitle = autoHide
-    ? 'Close Output and show sidebar'
-    : collapsed
-      ? 'Show sidebar'
-      : 'Hide sidebar'
   const openLauncher = useStore((s) => s.openLauncher)
+  const output = useStore((s) => s.outputOpen)
+  const toggle = useStore((s) => s.toggleOutputPanel)
   const home = useStore((s) => s.showOverview)
-  const previous = useStore((s) => s.previousSession)
-  const canGoBack = useStore((s) =>
-    s.recentSessions.some(
-      (id) => id !== s.selectedSessionId && s.config.projects.some((p) => p.sessions.some((x) => x.id === id))
-    )
+  const selected = useStore((s) => s.selectedSessionId)
+  const project = useStore((s) =>
+    s.config.projects.find((p) => p.sessions.some((x) => x.id === s.selectedSessionId))
   )
+  const session = project?.sessions.find((x) => x.id === selected)
+  const add = useStore((s) => s.chooseProject)
   return (
-    <div
-      style={{
-        height: 'var(--section)',
-        flex: 'none',
-        display: 'flex',
-        alignItems: 'center',
-        justifyContent: 'space-between',
-        background: 'var(--panel)',
-        borderBottom: '1px solid var(--border)',
-        userSelect: 'none',
-        paddingLeft: 10,
-        ...drag
-      }}
-    >
-      <div className="identity">
-        <button
-          className="title-icon"
-          title={sidebarTitle}
-          onClick={() => {
-            if (autoHide) closeOutput()
-            if (!autoHide || collapsed) toggleSidebar()
-          }}
-        >
-          <PanelToggle size={18} />
-        </button>
-        <button className="wordmark" onClick={home} title="Workspace overview (Ctrl+Shift+H)">
-          <Logo size={23} />
+    <div className="studio-title" style={drag}>
+      <div className="identity-block">
+        <button className="brand" title="Overview (Ctrl+Shift+H)" onClick={home}>
+          <Logo size={24} />
           <strong>Vivarium</strong>
         </button>
         <AppVersion />
-      </div>
-      <div className="title-tools">
-        {(collapsed || autoHide) && (
-          <button className="title-icon" title="Overview" onClick={home}>
-            <SquaresFour size={16} />
-          </button>
-        )}
-        <button
-          className="title-icon"
-          title="Previous session (Ctrl+Tab)"
-          disabled={!canGoBack}
-          onClick={previous}
-        >
-          <ArrowUUpLeft size={16} />
+        <button title="Toggle sidebar (Ctrl+Shift+E)" onClick={toggleSidebar}>
+          <SidebarSimple size={19} />
         </button>
-        <button
-          className="quick-open"
-          title="Jump to a session, output file or action (Ctrl+Shift+P)"
-          aria-label="Quick open"
-          aria-keyshortcuts="Control+Shift+P"
-          onMouseDown={(e) => e.preventDefault()}
-          onClick={openLauncher}
-        >
-          <Search size={13} />
-          <span>Quick open</span>
-          <kbd>Ctrl Shift P</kbd>
+        <button title="Open overview" aria-label="Overview" aria-pressed={!selected} onClick={home}>
+          <SquaresFour weight={selected ? 'regular' : 'fill'} size={18} />
+        </button>
+      </div>
+      <button
+        className="jump"
+        title="Quick open (Ctrl+Shift+P)"
+        aria-label="Quick open"
+        onClick={openLauncher}
+      >
+        <Search size={15} />
+        {session && project ? (
+          <>
+            <small>{project.name}</small>
+            <span>/</span>
+            <strong>{session.name}</strong>
+          </>
+        ) : (
+          <strong>Quick open</strong>
+        )}
+        <kbd>Ctrl Shift P</kbd>
+      </button>
+      <div className="title-actions">
+        <button title="New session" onClick={add}>
+          <Plus size={16} />
+        </button>
+        <SplitControl />
+        <button title="Output" aria-label="Output" aria-pressed={output} onClick={toggle}>
+          <SidebarSimple size={19} style={{ transform: 'scaleX(-1)' }} />
         </button>
       </div>
       <div style={{ display: 'flex', alignItems: 'stretch', alignSelf: 'stretch', whiteSpace: 'nowrap' }}>

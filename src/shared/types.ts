@@ -284,6 +284,8 @@ export interface Project {
 export interface Config {
   version: 1
   projects: Project[]
+  /** Named workflows. Creator relationships supply the rest of the membership. */
+  workflows?: import('./workflows').Workflow[]
   /**
    * Absolute host path of the shared output folder, mounted read-write into
    * every container at /workspace/output. Where agents drop artifacts (HTML,

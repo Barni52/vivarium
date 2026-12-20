@@ -92,8 +92,8 @@ renderer's `localStorage`.
   renders as nothing. `CHAT` / `CODE` are now **names for `var(--x)`, not a second palette**; they
   survive so the log can say "the page", "an inset card", "the fourth grey" instead of spelling a
   token 200 times, and nothing in them may hold a literal again. `CHAT_TEXT` is one type scale
-  (12.5 base, 11.5 for anything that is a label). Hover, press and the control radius are
-  `.vchat`-scoped rules in `GLOBAL_CSS`; anything clickable that is not a `<button>` opts in with
+  (12.5 base, 11.5 for anything that is a label). Control shapes live in
+  `controls.css`. Chat hover and press are `.vchat`-scoped in `GLOBAL_CSS`. Anything clickable that is not a `<button>` opts in with
   `data-click`.
 - `components/chat/` — `ChatView` (chrome, log column, pinned bands, composer), `ChatLog`,
   `Markdown`, `highlight.ts`, `attach`.
@@ -589,6 +589,13 @@ the reasoning.
 
 ### Chat orchestration
 
+- **Workflows** are persisted in config. The UI creates a lead and its workflow
+  in one locked mutation. `@shared/workflows` resolves membership for the UI and
+  MCP from creator IDs and explicitly selected sessions, projects and folders.
+  MCP initialization describes the caller’s role. `list_workflows` reads current
+  membership on each call. Keep names in tool results and out of server instructions.
+  Membership does not authorize actions or change message delivery.
+
 - **Every chat can reach every chat, by the user's decision.** All projects, host ones included,
   any depth, always on, no hop limit — and that knowingly steps around the selective mounts (a
   chat without the backend can ask one that has it). Three refusals only: messaging or deleting
@@ -831,9 +838,10 @@ the reasoning.
 - **It sits beside `TerminalHost`, not inside `ChatView`, so it also works next to a terminal, and
   it still shares the agent panel's slot.** One open at a time, the last one opened wins: `openAgent`
   closes it, and an effect on `outputOpen` clears `agentStack`. The outline hides while it is open.
-- Headers use the density’s `--section` height. The chat header adapts context readings
-  with a `ResizeObserver`. The composer’s model and effort picker uses `Flyout` to
-  display a native dialog outside its zoomed column.
+- Split sessions share one `TerminalHost`. Keep each session keyed under the same
+  parent when changing focus or replacing a pane to preserve drafts and scrollback.
+  The composer holds context, find and model controls. The model and effort picker
+  uses `Flyout` to display a native dialog outside its zoomed column.
 - **Clicking a file always opens it in its own app**, everywhere: the tree, and a chat card for a
   `Write` or `write_branch_diff` into the folder. Preview is the secondary action, the eye on a
   row or the link on a card. Do not make a click preview.
@@ -890,8 +898,9 @@ There is **no test suite, by design — don't add one.**
      and Chromium stops compositing it: screenshots time out, `requestAnimationFrame` never fires,
      and every dialog's entry animation freezes at opacity 0 — so the app looks empty and the
      click looks lost. `CalculateNativeWinOcclusion` is disabled under CDP for that reason.
-   - Overview and Quick open share the session index in `components/useSessions.ts`. Status filters
-     live in this window. Stars and display preferences persist in the Chromium profile.
+   - Workflows, Overview and Quick open share the session index in `components/useSessions.ts`.
+     The first run imports the previous local workflow definitions into shared config.
+     Status filters live in this window. Stars and display preferences persist in the Chromium profile.
    - **Never `browser_close`** — it closes the app, not a tab. And it drives the *real* app, so it
      will start containers and spend tokens if you click the things that do that.
    - To run the real build without the real config, launch `electron.exe D:\vivarium

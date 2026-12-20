@@ -9,7 +9,7 @@ const control: React.CSSProperties = {
   color: 'var(--muted)',
   background: 'transparent',
   border: '1px solid var(--border-strong)',
-  height: 26,
+  height: 30,
   padding: '0 8px',
   fontSize: 11.5,
   cursor: 'pointer'
@@ -121,7 +121,7 @@ export function DiffReview({ files }: { files: DiffFile[] }): React.ReactElement
               setQuery('')
             }
           }}
-          style={{ ...fieldStyle(true), flex: '1 1 124px', minWidth: 0, height: 26 }}
+          style={{ ...fieldStyle(true), flex: '1 1 124px', minWidth: 0, height: 30 }}
         />
         <button style={control} disabled={!shown.length} onClick={() => toggle(shown, !expanded)}>
           {expanded && shown.length ? 'Fold all' : 'Expand all'}
@@ -166,6 +166,8 @@ export function DiffReview({ files }: { files: DiffFile[] }): React.ReactElement
               key={indices.get(file)}
               style={{
                 marginBottom: 10,
+                borderRadius: 'var(--radius-sm)',
+                overflow: 'clip',
                 border: '1px solid var(--border)',
                 background: 'var(--card2)'
               }}

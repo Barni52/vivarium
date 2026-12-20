@@ -226,6 +226,7 @@ export const ChatView = React.memo(function ChatView({
   visible: boolean
 }): React.ReactElement {
   const chat = useChatState(session.id, visible)
+  const workflow = useStore((s) => s.config.workflows?.find((w) => w.lead === session.id)?.name)
   // A host project's chat runs on Windows with no container, so it can always be
   // opened — it comes up at launch, as a host agent or shell does (TerminalHost).
   const host = isHostProject(project)
@@ -1262,7 +1263,7 @@ export const ChatView = React.memo(function ChatView({
     const onKey = (e: KeyboardEvent): void => {
       if (e.defaultPrevented) return
       const s = useStore.getState()
-      if (s.dialog || s.contextMenu) return
+      if (s.dialog || s.contextMenu || s.selectedSessionId !== session.id) return
       // Ctrl +/-/0 — the chords TerminalView already binds. The two panes of
       // this app must not disagree about how you make the text bigger.
       if (e.ctrlKey && !e.altKey && !e.metaKey) {
@@ -1425,14 +1426,11 @@ export const ChatView = React.memo(function ChatView({
         outline: dragOver ? `1px dashed ${CHAT.you}` : 'none'
       }}
     >
-      <Header
-        onFind={openFind}
-        session={session}
-        project={project}
-        workingFor={workingFor}
-        onGoToChat={selectSession}
-        context={chat?.context ?? null}
-      />
+      {workingFor && (
+        <div className="working-for">
+          <WorkingFor chat={workingFor} onGo={selectSession} />
+        </div>
+      )}
 
       {/* Not a gutter row: the gutter is a timeline and a failed read is not an
           event in time. The chat stays usable — the process spawns fine, only the
@@ -1530,7 +1528,7 @@ export const ChatView = React.memo(function ChatView({
           at a column wider than the window — text cut off at the right edge with
           nothing to scroll, because the overflow is up here where nothing
           scrolls, not inside the log. */}
-      <div style={{ flex: 1, display: 'flex', minWidth: 0, minHeight: 0, position: 'relative' }}>
+      <div className="conversation-body" style={{ flex: 1, display: 'flex', minWidth: 0, minHeight: 0, position: 'relative' }}>
       <div
         ref={logRef}
         className="vchat-scroll vchat-log"
@@ -1635,7 +1633,7 @@ export const ChatView = React.memo(function ChatView({
             a zoomed `position:absolute; inset:0` box scales its own edges, while
             the column is a plain auto-width block that fills the scroller at any
             factor. */}
-        <div ref={contentRef} style={{ zoom, padding: `20px ${EDGE}px 40px` }}>
+        <div ref={contentRef} className="reading-column" style={{ zoom, padding: `20px ${EDGE}px 40px` }}>
           {chat && chat.total > entries.length && (
             <button
               onClick={() => void loadEarlier(session.id)}
@@ -1711,14 +1709,33 @@ export const ChatView = React.memo(function ChatView({
               }}
             >
               <div className="chat-welcome">
-                <h2>Start a conversation</h2>
-                <p>Ask about {project.name}, reference a file with @ or choose a command.</p>
+                {workflow ? (
+                  <>
+                    <h2>{workflow}</h2>
+                    <p>
+                      Give the lead a task in {project.name}. It can delegate work to other projects
+                      and collect the results here.
+                    </p>
+                  </>
+                ) : (
+                  <>
+                    <h2>Start a conversation</h2>
+                    <p>Ask about {project.name}, reference a file with @ or choose a command.</p>
+                  </>
+                )}
                 <div>
-                  {['Explain the project structure', 'Review the latest changes', 'Summarize the test setup'].map((idea) => (
-                    <button key={idea} disabled={!!draft} onClick={() => {
-                      setDraft(idea)
-                      inputRef.current?.focus()
-                    }}>{idea}</button>
+                  {(workflow ? leadStarters : chatStarters).map(([label, prompt]) => (
+                    <button
+                      key={label}
+                      disabled={!!draft}
+                      title={prompt}
+                      onClick={() => {
+                        setDraft(prompt)
+                        inputRef.current?.focus()
+                      }}
+                    >
+                      {label}
+                    </button>
                   ))}
                 </div>
               </div>
@@ -1829,7 +1846,7 @@ export const ChatView = React.memo(function ChatView({
           background: `linear-gradient(to top, ${CHAT.bg} 70%, transparent)`
         }}
       >
-        <div style={{ zoom, position: 'relative' }}>
+        <div className="writing-column" style={{ zoom, position: 'relative' }}>
           {/* The pinned bands, widest scope to narrowest, each absent entirely
               when empty. Nothing is ever hidden by something else — letting a
               pending card displace the todo strip was rejected, because it does
@@ -2048,17 +2065,16 @@ export const ChatView = React.memo(function ChatView({
                 title={draft ? 'Commands must start an empty prompt' : chat?.commands.length ? 'Commands (/)' : 'No commands reported by Claude yet'} onClick={()=>insertTrigger('/')}>/</button>
               {visible && !elsewhere && <ModelPicker session={session} model={chat?.model ?? null}
                 effort={chat?.effort ?? DEFAULT_EFFORT} live={!!chat?.open}/>}
-              <div
-                style={{
-                  marginLeft: 'auto',
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: 14
-                }}
-              >
-                <span className="compose-hint" style={{ fontFamily: MONO, fontSize: TYPE.gutter, color: 'var(--muted)' }}>
-                  {composerHint(working, busySend, draft)}
-                </span>
+              <div className="send-group" title={composerHint(working, busySend, draft)}>
+                <button
+                  className="compose-tool find-chat"
+                  title="Find in conversation (Ctrl+F)"
+                  aria-label="Find in conversation"
+                  onClick={openFind}
+                >
+                  <Search size={15} />
+                </button>
+                <ContextMeter context={chat?.context ?? null} />
                 {/* Mirrors Enter, and the only reason it exists is that Enter is
                     invisible. Interrupt deliberately did *not* take this slot: a
                     button that changes what it does under your cursor mid-turn is
@@ -2150,8 +2166,8 @@ function placeholderFor(open: boolean, blocking: boolean, working: boolean, mode
 
 /** How a send that is not a plain send is named, in the hint, the button and the menu. */
 const SEND_MODES: Record<ChatSendMode, { glyph: string; label: string; detail: string }> = {
-  queue: { glyph: '◷', label: 'queue', detail: 'waits, then runs as a turn of its own' },
-  interject: { glyph: '↪', label: 'interject', detail: 'joins this turn at the agent’s next step' }
+  queue: { glyph: '◷', label: 'queue', detail: 'Start a new turn when this one finishes.' },
+  interject: { glyph: '↪', label: 'interject', detail: 'Join this turn at the agent’s next step.' }
 }
 
 /**
@@ -2257,6 +2273,7 @@ function SendControl({
         onClick={() => setOpen((o) => !o)}
         data-send=""
         title="What Enter does while Claude is working"
+        aria-expanded={open}
         style={{
           ...fill(canSend),
           padding: '6px 8px',
@@ -2275,24 +2292,27 @@ function SendControl({
             right: 0,
             bottom: 'calc(100% + 8px)',
             zIndex: 20,
-            width: 300,
+            width: 'min(300px, 100cqw)',
+            padding: 5,
+            fontFamily: 'var(--ui)',
             background: CHAT.card,
             border: `1px solid ${CHAT.border}`,
             borderRadius: CHAT.radiusCard,
             boxShadow: '0 18px 44px -16px var(--shadow)',
-            overflow: 'hidden',
+            overflowY: 'auto',
+            maxHeight: 'min(320px, 60vh)',
             animation: 'vpop .12s ease-out'
           }}
         >
           <div
             style={{
-              padding: '9px 12px 7px',
-              fontFamily: MONO,
-              fontSize: 11.5,
-              color: CHAT.dim3
+              padding: '8px 10px',
+              fontSize: 12.5,
+              fontWeight: 600,
+              color: CHAT.text
             }}
           >
-            while claude is working, ⏎ will…
+            Enter while Claude is working
           </div>
           {(['queue', 'interject'] as const).map((m) => {
             const on = m === mode
@@ -2300,6 +2320,8 @@ function SendControl({
             return (
               <button
                 key={m}
+                aria-pressed={on}
+                className="send-mode"
                 onClick={() => {
                   onPickMode(m)
                   setOpen(false)
@@ -2311,9 +2333,6 @@ function SendControl({
                   width: '100%',
                   textAlign: 'left',
                   border: 0,
-                  borderRadius: 0,
-                  borderLeft: `2px solid ${on ? CHAT.you : 'transparent'}`,
-                  background: on ? CHAT.hover : 'transparent',
                   padding: '8px 12px 8px 10px',
                   cursor: 'pointer'
                 }}
@@ -2330,13 +2349,13 @@ function SendControl({
                   {glyph}
                 </span>
                 <span style={{ display: 'flex', flexDirection: 'column', gap: 2, minWidth: 0 }}>
-                  <span style={{ fontSize: 12.5, color: on ? CHAT.text : CHAT.prose, fontWeight: on ? 500 : 400 }}>
-                    {label}
+                  <span style={{ fontSize: 12.5, color: on ? CHAT.text : CHAT.prose, fontWeight: 600 }}>
+                    {label[0].toUpperCase() + label.slice(1)}
                   </span>
-                  <span style={{ fontSize: 11.5, color: CHAT.dim3 }}>{detail}</span>
+                  <span style={{ fontSize: 11.5, color: 'var(--muted)' }}>{detail}</span>
                 </span>
                 {on && (
-                  <span style={{ marginLeft: 'auto', fontFamily: MONO, fontSize: 11.5, color: CHAT.dim3 }}>
+                  <span style={{ marginLeft: 'auto', fontFamily: MONO, fontSize: 11.5, color: 'var(--fg)' }}>
                     ⏎
                   </span>
                 )}
@@ -2346,13 +2365,13 @@ function SendControl({
           <div
             style={{
               borderTop: `1px solid ${CHAT.border}`,
-              padding: '7px 12px 8px',
-              fontFamily: MONO,
+              margin: '5px 5px 0',
+              padding: '8px 5px 6px',
               fontSize: 11.5,
-              color: CHAT.dim4
+              color: 'var(--muted)'
             }}
           >
-            ctrl⏎ sends the other way · a /command always queues
+            Ctrl+Enter uses the other mode. Slash commands always queue.
           </div>
         </div>
       )}
@@ -2361,162 +2380,42 @@ function SendControl({
 }
 
 // ---- chrome ---------------------------------------------------------------
-// Keep context usage in the header. Model and effort apply to the next prompt.
-function Header({
-  onFind,
-  session,
-  project,
-  workingFor,
-  onGoToChat,
-  context
-}: {
-  onFind: () => void
-  session: Session
-  project: Project
-  /** the chat whose brief this one's running turn is answering, if any */
-  workingFor: string | null
-  onGoToChat: (chatId: string) => void
-  context: ChatContextUsage | null
-}): React.ReactElement {
-  const headRef = React.useRef<HTMLDivElement>(null)
-  const [room, setRoom] = React.useState(2)
-  React.useEffect(() => {
-    const el = headRef.current
-    if (!el) return
-    const ro = new ResizeObserver(() => {
-      const w = el.clientWidth
-      // Zero is a view with no box yet, which must not be read as a very narrow
-      // one. A hidden chat does not get here at all: its contents are skipped, and
-      // the observer fires when it comes back.
-      if (w > 0) setRoom(w >= HEADER_FULL_WIDTH ? 2 : w >= HEADER_BAR_WIDTH ? 1 : 0)
-    })
-    ro.observe(el)
-    return () => ro.disconnect()
-  }, [])
+const chatStarters = ['Explain the project structure', 'Review the latest changes', 'Summarize the test setup']
+  .map((label) => [label, label])
+const leadStarters = [
+  ['Plan the work', 'Use Vivarium MCP to check this workflow and the available projects. Propose a plan and identify which workers would help with this task: '],
+  ['Coordinate build and tests', 'Use Vivarium MCP to create separate build and test chats in the appropriate projects. Ask each to report back here. Keep code review and fixes here. If the project choice is ambiguous, ask me first. The task is: '],
+  ['Check progress', 'Check this workflow through Vivarium MCP. Summarize progress, outstanding questions and the next step.']
+]
 
-  const pct = context?.percentage ?? null
-  const contextTitle = context
-    ? `${tok(context.totalTokens)} / ${tok(context.maxTokens)} tokens · ${context.percentage}% of the context window${context.approximate ? ' (approximate — derived from the turn’s usage)' : ''}`
-    : 'Context usage unavailable'
+function ContextMeter({ context }: { context: ChatContextUsage | null }): React.ReactElement | null {
+  if (!context) return null
+  const pct = context.percentage
+  const contextTitle = `${tok(context.totalTokens)} / ${tok(context.maxTokens)} tokens · ${context.percentage}% of the context window${context.approximate ? ' (approximate — derived from the turn’s usage)' : ''}`
 
   return (
-    <div
-      ref={headRef}
-      style={{
-        flex: 'none',
-        // Keep the terminal and chat headers aligned in both densities.
-        height: 'var(--section)',
-        display: 'flex',
-        alignItems: 'center',
-        gap: 12,
-        padding: '0 16px',
-        // --border's weight, not a hairline: the terminal header takes the same
-        // rule for the same reason — the header and the page under it are one
-        // surface, and a fainter line simply disappears against them.
-        borderBottom: `1px solid ${CHAT.border}`,
-        background: CHAT.header
-      }}
-    >
-      {/* The one part of this row that gives way. Everything to its right is
-          `flex: none` and never wraps, so a narrow chat ellipsises the name
-          instead of folding a reading onto a second line of a 34px row. */}
-      <div style={{ flex: 1, display: 'flex', alignItems: 'baseline', gap: 10, minWidth: 0 }}>
-        <span
-          title={session.name}
-          style={{
-            minWidth: 0,
-            fontFamily: 'var(--ui)',
-            fontSize: 14,
-            fontWeight: 600,
-            color: CHAT.text,
-            whiteSpace: 'nowrap',
-            overflow: 'hidden',
-            textOverflow: 'ellipsis'
-          }}
-        >
-          {session.name}
-        </span>
-        {workingFor && room > 0 && <WorkingFor chat={workingFor} onGo={onGoToChat} />}
-        {room === 2 && (
-          <span
-            style={{
-              minWidth: 0,
-              fontFamily: MONO,
-              fontSize: 11.5,
-              color: CHAT.dim3,
-              whiteSpace: 'nowrap',
-              overflow: 'hidden',
-              textOverflow: 'ellipsis'
-            }}
-          >
-            {project.name}
-          </span>
-        )}
-      </div>
-
-      {room > 0 && <button className="compose-tool" title="Find in conversation (Ctrl+F)" aria-label="Find in conversation"
-        onClick={onFind}><Search size={15}/></button>}
-      <div style={{ flex: 'none', display: 'flex', alignItems: 'center', gap: 16, whiteSpace: 'nowrap' }}>
-        <div
-          title={contextTitle}
-          style={{
-            display: 'flex',
-            alignItems: 'center',
-            gap: 8,
-            fontFamily: MONO,
-            fontSize: TYPE.gutter,
-            color: CHAT.dim2
-          }}
-        >
-          {room === 2 && (
-            <span style={{ color: CHAT.dim }}>
-              {context ? `${tok(context.totalTokens)} / ${tok(context.maxTokens)}` : '— / —'}
-            </span>
-          )}
-          {/* 84×5 on --track: wider and thinner than the title bar's quota pills,
-              because this one is read continuously while the other two are
-              glanced at, and length is what a percentage is easiest to judge by.
-              No border — --track carries the empty half on its own, where the
-              hairline this used to have made a 4% fill compete with a rule.
-              The fill keeps a minimum sliver for the same reason: "a little"
-              must never render as "none". */}
-          {room > 0 && (
-            <span
-              style={{
-                width: 84,
-                height: 5,
-                display: 'block',
-                background: 'var(--track)',
-                borderRadius: 4,
-                overflow: 'hidden'
-              }}
-            >
-              {pct !== null && (
-                <span
-                  style={{
-                    display: 'block',
-                    height: '100%',
-                    width: `${Math.max(pct > 0 ? 6 : 0, Math.min(100, pct))}%`,
-                    background: ctxColor(pct),
-                    borderRadius: 4,
-                    transition: 'width .4s'
-                  }}
-                />
-              )}
-            </span>
-          )}
-          {/* The percentage in words as well as in length. The bar answers "how
-              full" at a glance and this answers "how full exactly" without a
-              hover, which is the reading the escalating tint is keyed to. */}
-          <span style={{ color: pct === null ? CHAT.dim3 : ctxColor(pct) }}>
-            {pct === null ? '—' : `${Math.round(Math.min(100, pct))}%`}
-          </span>
-        </div>
-
-      </div>
+    <div className="context-meter" title={contextTitle}>
+      <span>
+        {tok(context.totalTokens)} / {tok(context.maxTokens)}
+      </span>
+      <svg viewBox="0 0 24 24" width="18" height="18" fill="none" aria-hidden="true">
+        <circle cx="12" cy="12" r="9" stroke="var(--track)" strokeWidth="3" />
+        <circle
+          cx="12"
+          cy="12"
+          r="9"
+          stroke={ctxColor(pct)}
+          strokeWidth="3"
+          pathLength="100"
+          strokeDasharray={Math.min(100, pct) + ' 100'}
+          transform="rotate(-90 12 12)"
+        />
+      </svg>
+      <b>{Math.round(pct)}%</b>
     </div>
   )
 }
+
 
 // ---- the three pinned bands ------------------------------------------------
 /**
@@ -2556,14 +2455,6 @@ function TodoStrip({ todos }: { todos: ChatTodo[] }): React.ReactElement {
 type TaskEntry = Extract<ChatEntry, { kind: 'task' }>
 type ShellEntry = Extract<ChatEntry, { kind: 'shell' }>
 
-/**
- * Below these header widths the context reading drops a part, the token count
- * first and then the bar, because the percentage says the same thing in less
- * room and the tooltip keeps all of it. The project name goes with the token
- * count: the sidebar is already showing it.
- */
-const HEADER_FULL_WIDTH = 530
-const HEADER_BAR_WIDTH = 360
 
 /**
  * What the agent panel always leaves the log, however far it is dragged. About
@@ -3100,6 +2991,7 @@ function AgentPanel({
   return (
     <div
       ref={rootRef}
+      className="chat-detail"
       style={{
         flex: 'none',
         // Undragged, the width follows the chat zoom and stops at 55% of the
@@ -4329,7 +4221,7 @@ function RewindOverlay({
           </span>
         </div>
 
-        <div style={{ overflowY: 'auto', opacity: busy ? 0.5 : 1 }}>
+        <div style={{ overflowY: 'auto', padding: 5, opacity: busy ? 0.5 : 1 }}>
           {targets.length === 0 && (
             <div style={{ padding: '16px 18px', fontSize: 11.5, color: CHAT.dim3 }}>
               Nothing to revert to yet.
@@ -4354,7 +4246,6 @@ function RewindOverlay({
                   width: '100%',
                   textAlign: 'left',
                   border: 0,
-                  borderLeft: `2px solid ${on ? CHAT.you : 'transparent'}`,
                   background: on ? CHAT.hover : 'transparent',
                   fontFamily: MONO,
                   fontSize: 11.5,
@@ -4774,7 +4665,7 @@ function Typeahead({
         overflow: 'hidden'
       }}
     >
-      <div style={{ maxHeight: 240, overflowY: 'auto' }}>
+      <div style={{ maxHeight: 240, overflowY: 'auto', padding: 5 }}>
         {rows.map((r, i) => {
           const on = i === active
           return (
@@ -4793,7 +4684,6 @@ function Typeahead({
                 width: '100%',
                 textAlign: 'left',
                 border: 0,
-                borderLeft: `2px solid ${on ? CHAT.you : 'transparent'}`,
                 background: on ? CHAT.hover : 'transparent',
                 color: CHAT.dim,
                 fontFamily: MONO,
@@ -5283,7 +5173,7 @@ function Outline({
 }): React.ReactElement {
   return (
     <div
-      className="vchat-scroll"
+      className="vchat-scroll chat-outline"
       style={{
         flex: 'none',
         width: Math.round(248 * Math.min(zoom, 1.4)),
@@ -5325,21 +5215,18 @@ function Outline({
         return (
           <button
             key={t.id}
+            aria-current={on}
             onClick={() => onPick(t.id)}
             title={t.text}
             style={{
               display: 'block',
-              width: '100%',
+              width: 'calc(100% - 10px)',
+              margin: '2px 5px',
               textAlign: 'left',
               border: 0,
-              borderLeft: `2px solid ${on ? CHAT.you : 'transparent'}`,
               background: on ? CHAT.hover : 'transparent',
-              padding: '7px 10px 8px 12px',
-              cursor: 'pointer',
-              // A rail is a list of siblings; without this each row's bottom
-              // edge is the next one's top edge and the whole thing reads as one
-              // block of text.
-              borderBottom: `1px solid ${CHAT.borderSoft}`
+              padding: '7px 8px',
+              cursor: 'pointer'
             }}
           >
             <div

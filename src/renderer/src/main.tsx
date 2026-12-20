@@ -12,6 +12,8 @@ import '@fontsource/ibm-plex-mono/500.css'
 import '@fontsource/ibm-plex-mono/700.css'
 import '@xterm/xterm/css/xterm.css'
 import './workspace.css'
+import './studio.css'
+import './controls.css'
 
 import { createRoot } from 'react-dom/client'
 import { App } from './App'

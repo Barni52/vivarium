@@ -53,12 +53,12 @@ export function ConfirmKill(): React.ReactElement | null {
             )}
           </div>
         </div>
-        <div style={{ display: 'flex', borderTop: '1px solid var(--border)' }}>
-          <FooterButton height={48} danger onClick={confirmKill}>
-            {isChat ? 'Delete chat' : 'Kill session'}
-          </FooterButton>
-          <FooterButton height={48} onClick={closeDialog}>
+        <div className="dialog-actions">
+          <FooterButton onClick={closeDialog}>
             Cancel
+          </FooterButton>
+          <FooterButton danger onClick={confirmKill}>
+            {isChat ? 'Delete chat' : 'Kill session'}
           </FooterButton>
         </div>
       </Panel>

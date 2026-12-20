@@ -8,6 +8,9 @@ import { useSessions, type SessionItem } from './useSessions'
 import { Elapsed } from './Elapsed'
 import { Overlay, Panel, PanelBtn } from './ui'
 import { Logo } from './Logo'
+import { useGroups, WorkflowCards } from './Workflows'
+import { List } from '@phosphor-icons/react/dist/csr/List'
+import { Columns } from '@phosphor-icons/react/dist/csr/Columns'
 
 const filters = ['All', 'Attention', 'Working', 'Starred'] as const
 type Filter = (typeof filters)[number]
@@ -135,15 +138,27 @@ export function Workspace(): React.ReactElement {
   const { filter, query, project } = useStore((s) => s.overview)
   const update = useStore((s) => s.filterOverview)
   const scope = projects.some((p) => p.id === project) ? project : ''
+  const groups = useGroups()
+  const matchingNames = new Map<string, string[]>()
+  if (query.trim())
+    for (const g of groups)
+      for (const id of g.members) matchingNames.set(id, [...(matchingNames.get(id) ?? []), g.name])
   const words = query.trim().toLowerCase().split(/\s+/)
   const scoped = items.filter((item) => {
     if (scope && item.project.id !== scope) return false
     if (!words[0]) return true
-    const text = [item.session.name, item.detail, item.tag].join(' ').toLowerCase()
+    const text = [item.session.name, item.detail, item.tag, ...(matchingNames.get(item.session.id) ?? [])]
+      .join(' ')
+      .toLowerCase()
     return words.every((w) => text.includes(w))
   })
   const results = scoped.filter((item) => matches(item, filter))
-  const list = React.useRef<HTMLUListElement>(null)
+  const list = React.useRef<HTMLDivElement>(null)
+  const board = useStore((s) => s.board)
+  const setBoard = useStore((s) => s.setBoard)
+  const byId = new Map(results.map((item) => [item.session.id, item]))
+  const visibleGroups = groups.filter((g) => g.members.some((id) => byId.has(id)))
+
   const field = React.useRef<HTMLInputElement>(null)
   React.useEffect(() => {
     const find = (e: KeyboardEvent): void => {
@@ -168,21 +183,24 @@ export function Workspace(): React.ReactElement {
   return (
     <div className="workspace">
       <div className="overview">
-        <header className="welcome">
+        <header className={empty ? 'welcome' : 'welcome overview-head'}>
           <Landscape />
           <div>
-            <h1>{empty ? 'Welcome to Vivarium' : 'Workspace'}</h1>
+            <h1>{empty ? 'Welcome to Vivarium' : 'Overview'}</h1>
             <p>
               {empty
                 ? 'Create a project to start a chat, agent or terminal.'
                 : [
-                    projects.length + (projects.length === 1 ? ' project' : ' projects'),
-                    items.length + (items.length === 1 ? ' session' : ' sessions')
+                    items.length + (items.length === 1 ? ' session' : ' sessions'),
+                    projects.length + (projects.length === 1 ? ' project' : ' projects')
                   ].join('  ·  ')}
             </p>
-            <button className="primary-action" onClick={chooseProject}>
+            <button
+              className="primary-action"
+              onClick={empty ? chooseProject : () => useStore.getState().editWorkflow()}
+            >
               <Plus size={14} />
-              {empty ? 'Add project' : 'New session'}
+              {empty ? 'Add project' : 'New workflow'}
             </button>
           </div>
         </header>
@@ -200,7 +218,6 @@ export function Workspace(): React.ReactElement {
           <>
             <div className="session-controls">
               <div className="session-toolbar">
-                <h2>Sessions</h2>
                 <div className="filter-field">
                   <Search />
                   <input
@@ -221,8 +238,8 @@ export function Workspace(): React.ReactElement {
                         e.preventDefault()
                         list.current?.querySelector<HTMLButtonElement>('.open-line')?.focus()
                       }
-                      if (e.key === 'Enter' && results.length)
-                        useStore.getState().select(results[0].session.id)
+                      if (e.key === 'Enter')
+                        list.current?.querySelector<HTMLButtonElement>('.open-line')?.click()
                     }}
                   />
                   {query && (
@@ -249,6 +266,14 @@ export function Workspace(): React.ReactElement {
                     </option>
                   ))}
                 </select>
+                <div className="view-switch">
+                  <button title="Workflow activity" aria-pressed={board} onClick={() => setBoard(true)}>
+                    <Columns size={17} />
+                  </button>
+                  <button title="Session list" aria-pressed={!board} onClick={() => setBoard(false)}>
+                    <List size={17} />
+                  </button>
+                </div>
               </div>
               <div className="session-filters" role="group" aria-label="Filter by status">
                 {filters.map((f) => (
@@ -259,27 +284,35 @@ export function Workspace(): React.ReactElement {
                 ))}
               </div>
             </div>
-            <ul
+            <div
               ref={list}
-              className="workspace-list"
+              className={board ? 'flow-board' : 'list-layout'}
               onKeyDown={(e) => {
                 if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return
+                const row = (e.target as HTMLElement).closest('.workspace-line')
+                if (!row) return
                 e.preventDefault()
-                const row = (e.target as HTMLElement).closest('li')
-                const next = e.key === 'ArrowDown' ? row?.nextElementSibling : row?.previousElementSibling
+                const rows = Array.from(e.currentTarget.querySelectorAll('.workspace-line'))
+                const next = rows[rows.indexOf(row) + (e.key === 'ArrowDown' ? 1 : -1)]
                 if (next) next.querySelector<HTMLButtonElement>('.open-line')?.focus()
                 else if (e.key === 'ArrowUp') field.current?.focus()
               }}
             >
-              {results.map((item) => (
-                <SessionLine key={item.session.id} item={item} />
-              ))}
-            </ul>
+              {board ? (
+                <WorkflowCards groups={visibleGroups} byId={byId} />
+              ) : (
+                <ul className="workspace-list">
+                  {results.map((item) => (
+                    <SessionLine key={item.session.id} item={item} />
+                  ))}
+                </ul>
+              )}
+            </div>
             {!results.length && (
               <div className="empty-results">
                 <p>
                   {!items.length
-                    ? 'Create your first session above.'
+                    ? 'Create a workflow above or use + to add a session.'
                     : query || scope
                       ? 'No sessions match these filters.'
                       : filter === 'Starred'
@@ -403,6 +436,9 @@ const bindings = [
     [
       ['Quick open', 'Ctrl Shift P'],
       ['Overview', 'Ctrl Shift H'],
+      ['Toggle sidebar', 'Ctrl Shift E'],
+      ['Compare with lead', 'Shift Click'],
+      ['Next session needing attention', 'Ctrl Shift J'],
       ['Previous session', 'Ctrl Tab'],
       ['Filter sessions in Overview', 'Ctrl F'],
       ['Cycle themes', 'Ctrl Shift T']

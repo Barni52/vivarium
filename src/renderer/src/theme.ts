@@ -564,7 +564,7 @@ const THEME_CSS = THEMES.map(
  * as it is on carbon, so these sit outside the per-theme blocks — one place to
  * change, and no way for two themes to disagree about how round a button is.
  */
-const SHAPE_VARS = '--radius:10px;--radius-sm:6px'
+const SHAPE_VARS = '--radius:12px;--radius-sm:8px;--radius-panel:16px'
 
 // The app's own chrome. `GLOBAL_CSS` — what actually gets injected — is this
 // plus the handful of chat rules at the bottom of the file, which are down there
@@ -620,7 +620,7 @@ const APP_CSS = `
   ::view-transition-old(root),::view-transition-new(root){animation-duration:.16s}
   /* Keyboard focus. Every field in this app sets outline:none inline and inline
      styles win, so the ring is drawn with box-shadow instead: a hairline in the
-     accent hue plus a soft bloom, square like the controls it wraps. :focus-visible
+     accent hue plus a soft bloom. :focus-visible
      rather than :focus, so clicking never lights anything up — this is only for
      people driving the app from the keyboard, who until now had nothing at all. */
   :focus{outline:none}
@@ -634,7 +634,7 @@ const APP_CSS = `
      covers the ones we do. */
   ::-webkit-scrollbar{width:10px;height:10px}
   ::-webkit-scrollbar-track{background:transparent}
-  ::-webkit-scrollbar-thumb{background:var(--border);border:2px solid transparent;background-clip:padding-box}
+  ::-webkit-scrollbar-thumb{border-radius:8px;background:var(--border);border:2px solid transparent;background-clip:padding-box}
   ::-webkit-scrollbar-thumb:hover{background:var(--dim)}
   input,button,textarea{font-family:inherit}
   .quick-option:hover{background:var(--card2)}
@@ -830,24 +830,11 @@ export const CODE = {
 /**
  * Everything injected at startup: the app's chrome, then the chat's.
  *
- * The chat rules live here rather than in `APP_CSS` for one reason — they are
- * written in terms of `CHAT`, which is defined above them. Every one of them is
- * **scoped to `.vchat`**, the class on the chat's root, so none of it can reach
- * the sidebar, the title bar or the terminals. That scoping is now the *whole*
- * of the containment story: the palette is shared, so a `.vchat` rule is the
- * only thing left that says "this belongs to the chat and nowhere else".
- *
- * The radius rule is the reason this is worth doing at all: it rounds every
- * control in the window, including the ones nobody has written yet, where a
- * `borderRadius` threaded through ~25 inline styles rounds only today's.
+ * Control shapes are shared in controls.css. Chat hover and press rules
+ * are scoped here so they can use the chat palette.
  */
 export const GLOBAL_CSS = `${APP_CSS}
-  .vchat button,.vchat input,.vchat textarea{border-radius:${CHAT.radius}}
-  /* Hover and press, once, for every control in the window — the same argument
-     the radius rule makes, and the reason both live here: they reach the
-     controls nobody has written yet.
-
-     It has to be a **filter** rather than a background. Every control in this
+  /* Use a **filter** rather than a background. Every control in this
      window is styled *inline*, and an inline background beats any rule this
      sheet could write — the hover would silently do nothing on exactly the
      controls that need it, which is the same trap the focus ring documents.

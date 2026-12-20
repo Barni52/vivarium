@@ -25,12 +25,12 @@ export function ConfirmDeleteProject(): React.ReactElement | null {
             the host are not touched.
           </div>
         </div>
-        <div style={{ display: 'flex', borderTop: '1px solid var(--border)' }}>
-          <FooterButton height={48} danger onClick={confirmDeleteProject}>
-            Delete project
-          </FooterButton>
-          <FooterButton height={48} onClick={closeDialog}>
+        <div className="dialog-actions">
+          <FooterButton onClick={closeDialog}>
             Cancel
+          </FooterButton>
+          <FooterButton danger onClick={confirmDeleteProject}>
+            Delete project
           </FooterButton>
         </div>
       </Panel>

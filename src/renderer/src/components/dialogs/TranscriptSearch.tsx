@@ -63,7 +63,7 @@ function Row({ hit, term }: { hit: TranscriptHit; term: string }): React.ReactEl
         alignItems: 'center',
         gap: 12,
         padding: '9px 12px',
-        borderBottom: '1px solid var(--border)',
+        margin: '3px 4px',
         background: openable && hover ? 'var(--sel)' : 'transparent',
         cursor: openable ? 'pointer' : 'default',
         opacity: openable ? 1 : 0.66
@@ -165,7 +165,7 @@ export function TranscriptSearch(): React.ReactElement {
   const openable = inVivarium.filter((h) => !h.archived && !!h.sessionId)
 
   return (
-    <Overlay onClose={close}>
+    <Overlay onClose={close} center>
       <Panel width={620}>
         <div
           role="dialog"
@@ -234,7 +234,7 @@ export function TranscriptSearch(): React.ReactElement {
             </FooterButton>
           </div>
 
-          <div style={{ display: 'flex', alignItems: 'center', gap: 14, fontSize: 12, color: 'var(--muted)' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 14, flexWrap: 'wrap', fontSize: 12, color: 'var(--muted)' }}>
             <label>
               <input type="checkbox" checked={hostOnly} onChange={(e) => setQuery(query, e.target.checked)} />
               Host only
@@ -270,6 +270,7 @@ export function TranscriptSearch(): React.ReactElement {
             <div
               style={{
                 border: '1px solid var(--border)',
+                borderRadius: 'var(--radius)',
                 maxHeight: 320,
                 overflowY: 'auto',
                 background: 'var(--card2)'
@@ -311,7 +312,7 @@ export function TranscriptSearch(): React.ReactElement {
             </div>
           )}
 
-          <div style={{ display: 'flex', width: 90, alignSelf: 'flex-end', marginTop: 4 }}>
+          <div style={{ display: 'flex', alignSelf: 'flex-end', marginTop: 4 }}>
             <FooterButton height={32} onClick={close}>Close</FooterButton>
           </div>
         </div>

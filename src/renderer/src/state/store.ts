@@ -1,3 +1,4 @@
+import { groupSessions, readWorkflows, type Workflow, type WorkflowChange } from '@shared/workflows'
 import { create } from 'zustand'
 import type { ReactNode } from 'react'
 import type {
@@ -73,6 +74,7 @@ export type DialogKind =
   | 'appearance'
   | 'chooseProject'
   | 'shortcuts'
+  | 'workflow'
   | null
 
 export interface ContextMenuItem {
@@ -471,6 +473,17 @@ export interface AppState {
   selectedSessionId: string | null
   /** Local to this window. Only ids still in config are ever offered. */
   recentSessions: string[]
+  workflowDraft: Workflow | null
+  editWorkflow: (draft?: Workflow) => void
+  changeWorkflow: (change: WorkflowChange) => Promise<void>
+  showProjects: boolean
+  setShowProjects: (show: boolean) => void
+  companion: string | null
+  focusRight: boolean
+  splitWith: (id: string) => void
+  endSplit: () => void
+  board: boolean
+  setBoard: (board: boolean) => void
   starred: string[]
   overview: { filter: 'All' | 'Attention' | 'Working' | 'Starred'; project: string; query: string }
   compact: boolean
@@ -686,12 +699,13 @@ export interface AppState {
   openDiffBase: (projectId: string, anchor: DOMRect) => void
   runProjectDiff: (projectId: string) => Promise<DiffResult>
 
-  select: (sessionId: string) => void
+  select: (sessionId: string, beside?: string) => void
   showOverview: () => void
   filterOverview: (change: Partial<AppState['overview']>) => void
   openShortcuts: () => void
   expandAllProjects: (expanded: boolean) => void
   previousSession: () => void
+  nextAttention: () => void
   toggleStar: (sessionId: string) => void
   openAppearance: () => void
   setCompact: (compact: boolean) => void
@@ -963,12 +977,28 @@ export const useStore = create<AppState>((set, get) => ({
   diffBaseTarget: null,
   selectedSessionId: null,
   recentSessions: [],
+  workflowDraft: null,
+  showProjects: false,
+  setShowProjects: (showProjects) => set({ showProjects }),
+  editWorkflow: (draft) => set({ dialog: 'workflow', workflowDraft: draft ?? null }),
+  changeWorkflow: async (change) => {
+    const { config, lead } = await window.vivarium.changeWorkflow(change)
+    get().adoptConfig(config)
+    set({ workflowDraft: null, dialog: null, showProjects: false, sidebarCollapsed: false })
+    if (lead) {
+      get().endSplit()
+      get().select(lead)
+    }
+  },
+  companion: null,
+  focusRight: false,
+  board: readPreference('board') !== false,
   starred: Array.isArray(storedStars) ? storedStars.filter((id) => typeof id === 'string') : [],
   overview: { filter: 'All', project: '', query: '' },
   compact: readPreference('compact') === true,
   expanded: {},
   foldedFolders: {},
-  sidebarWidth: typeof storedWidth === 'number' ? Math.max(232, Math.min(460, storedWidth)) : 288,
+  sidebarWidth: typeof storedWidth === 'number' ? Math.max(232, Math.min(460, storedWidth)) : 316,
   sidebarCollapsed: false,
   agentPanelWidth: null,
   bandsFolded: { agents: false, shells: false, questions: false },
@@ -1020,11 +1050,22 @@ export const useStore = create<AppState>((set, get) => ({
   dropTarget: null,
 
   init: async () => {
-    const [config, docker, appInfo] = await Promise.all([
+    const [loaded, docker, appInfo] = await Promise.all([
       window.vivarium.loadConfig(),
       window.vivarium.dockerStatus(),
       window.vivarium.appInfo()
     ])
+    let config = loaded
+    // Upgrade the original window-local definitions once. The main process
+    // rechecks under the config lock if two windows start together.
+    const legacy = readWorkflows(readPreference('workflows'))
+    if (loaded.workflows === undefined && legacy.length) {
+      try {
+        config = (await window.vivarium.changeWorkflow({ kind: 'import', workflows: legacy })).config
+      } catch (error) {
+        console.warn('Workflow migration failed', error)
+      }
+    }
     const expanded: Record<string, boolean> = {}
     for (const p of config.projects) expanded[p.id] = true
     // Re-clamped on the way in: config.json is a text file, and the value is
@@ -1383,12 +1424,44 @@ export const useStore = create<AppState>((set, get) => ({
     return r
   },
 
-  showOverview: () => set({ selectedSessionId: null, pendingFind: null }),
+  showOverview: () => set({ selectedSessionId: null, companion: null, focusRight: false, pendingFind: null }),
+  splitWith: (id) => {
+    const { selectedSessionId, config } = get()
+    if (
+      !selectedSessionId ||
+      selectedSessionId === id ||
+      !config.projects.some((p) => p.sessions.some((x) => x.id === id))
+    )
+      return
+    // Keep the existing session focused. Reading the other pane does not
+    // acknowledge its notifications until the user actually switches to it.
+    set({ companion: id, focusRight: false, outputOpen: false, outputPreview: null, outputNotice: null })
+  },
+  endSplit: () => set({ companion: null, focusRight: false }),
+  setBoard: (board) => {
+    remember('board', board)
+    set({ board })
+  },
   filterOverview: (change) => set((s) => ({ overview: { ...s.overview, ...change } })),
   openShortcuts: () => set({ dialog: 'shortcuts' }),
-  expandAllProjects: (expanded) => set((s) => ({
-    expanded: Object.fromEntries(s.config.projects.map((p) => [p.id, expanded]))
-  })),
+  expandAllProjects: (expanded) =>
+    set((s) => ({
+      expanded: Object.fromEntries(s.config.projects.map((p) => [p.id, expanded]))
+    })),
+  nextAttention: () => {
+    const s = get()
+    const ids = s.config.projects.flatMap((p) => p.sessions.map((t) => t.id))
+    const start = ids.indexOf(s.selectedSessionId ?? '') + 1
+    const order = [...ids.slice(start), ...ids.slice(0, start)].filter((id) => id !== s.selectedSessionId)
+    const next =
+      order.find(
+        (id) =>
+          s.chats[id]?.questions.length ||
+          s.notifications[id] === 'question' ||
+          (s.live[id] && s.activity[id] === 'waiting')
+      ) ?? order.find((id) => s.notifications[id])
+    if (next) s.select(next)
+  },
   previousSession: () => {
     const { config, recentSessions, selectedSessionId, select } = get()
     // Never resurrect a session deleted or moved by another window.
@@ -1412,11 +1485,45 @@ export const useStore = create<AppState>((set, get) => ({
     set({ dialog: 'chooseProject' })
   },
 
-  select: (sessionId) => {
+  select: (sessionId, beside) => {
     set((s) => {
       // ensure the owning project, and the folder it sits in, are open
       const proj = s.config.projects.find((p) => p.sessions.some((x) => x.id === sessionId))
-      const folderId = proj?.sessions.find((x) => x.id === sessionId)?.folderId
+      if (!proj) return s
+      const folderId = proj.sessions.find((x) => x.id === sessionId)?.folderId
+      let { companion, focusRight } = s
+      if (!beside && sessionId === companion) {
+        companion = s.selectedSessionId
+        focusRight = !focusRight
+      } else if (!beside && companion && sessionId !== s.selectedSessionId) {
+        // Quick open and keyboard jumps should follow an anchored orchestrator,
+        // even while its worker has focus. Leave free-form splits alone.
+        const left = focusRight ? companion : s.selectedSessionId
+        const groups = groupSessions(s.config.projects, s.config.workflows)
+        const right = focusRight ? s.selectedSessionId : companion
+        const anchored = groups.find((g) => g.lead === left && right && g.members.includes(right))
+        if (anchored) {
+          const group = anchored.members.includes(sessionId)
+            ? anchored
+            : groups.find((g) => g.lead && g.members.includes(sessionId))
+          if (group && group.lead !== sessionId) beside = group.lead
+          else {
+            companion = null
+            focusRight = false
+          }
+        }
+      }
+      const recent = [sessionId]
+      if (
+        beside &&
+        beside !== sessionId &&
+        s.config.projects.some((p) => p.sessions.some((x) => x.id === beside))
+      ) {
+        companion = beside
+        focusRight = true
+        // Ctrl+Tab focuses the lead, but only the focused worker is acknowledged here.
+        recent.push(beside)
+      }
       const foldedFolders = { ...s.foldedFolders }
       if (folderId) delete foldedFolders[folderId]
       // opening a session acknowledges its finished-agent notification (the other
@@ -1425,7 +1532,10 @@ export const useStore = create<AppState>((set, get) => ({
       delete notifications[sessionId]
       return {
         selectedSessionId: sessionId,
-        recentSessions: [sessionId, ...s.recentSessions.filter((id) => id !== sessionId)].slice(0, 30),
+        companion,
+        focusRight,
+        ...(recent.length === 2 ? { outputOpen: false, outputPreview: null, outputNotice: null } : {}),
+        recentSessions: [...recent, ...s.recentSessions.filter((id) => !recent.includes(id))].slice(0, 30),
         pendingFind: s.pendingFind?.sessionId === sessionId ? s.pendingFind : null,
         notifications,
         expanded: proj ? { ...s.expanded, [proj.id]: true } : s.expanded,
@@ -1434,7 +1544,6 @@ export const useStore = create<AppState>((set, get) => ({
     })
     pushBadge(get().notifications, false)
   },
-
   toggle: (projectId) =>
     set((s) => ({ expanded: { ...s.expanded, [projectId]: !s.expanded[projectId] } })),
 
@@ -2171,6 +2280,7 @@ export const useStore = create<AppState>((set, get) => ({
         agentSince,
         agentWaitingSince,
         chats,
+        companion: s.companion && alive.has(s.companion) && s.selectedSessionId && alive.has(s.selectedSessionId) ? s.companion : null,
         selectedSessionId:
           s.selectedSessionId && !alive.has(s.selectedSessionId) ? null : s.selectedSessionId
       }
@@ -2350,6 +2460,7 @@ export const useStore = create<AppState>((set, get) => ({
         addSession: null,
         lastSessionType: addSession.type,
         selectedSessionId: created ? created.id : s.selectedSessionId,
+        ...(created ? { companion: null, focusRight: false } : {}),
         recentSessions: created ? [created.id, ...s.recentSessions].slice(0, 30) : s.recentSessions,
         expanded: { ...s.expanded, [addSession.projectId]: true },
         foldedFolders
@@ -2408,6 +2519,7 @@ export const useStore = create<AppState>((set, get) => ({
       agentSince: without(s.agentSince),
       agentWaitingSince: without(s.agentWaitingSince),
       chats: without(s.chats),
+      companion: s.companion && ids.has(s.companion) && s.selectedSessionId && ids.has(s.selectedSessionId) ? s.companion : null,
       selectedSessionId:
         s.selectedSessionId && ids.has(s.selectedSessionId) ? s.selectedSessionId : null
     })
@@ -2441,6 +2553,7 @@ export const useStore = create<AppState>((set, get) => ({
         config,
         dialog: null,
         killTarget: null,
+        companion: stillExists && s.companion!==killTarget.sessionId ? s.companion : null,
         live,
         notifications,
         agentSince,

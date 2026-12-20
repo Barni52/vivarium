@@ -2,6 +2,7 @@ import { app } from 'electron'
 import { constants, promises as fs, watch } from 'fs'
 import { join, dirname } from 'path'
 import type { Config, Project } from '@shared/types'
+import { readWorkflows } from '@shared/workflows'
 
 // Single JSON file under %APPDATA%/vivarium/config.json (ref: plan). Runtime
 // state (container running?, live ptys) is NOT stored here — it is queried live.
@@ -45,6 +46,7 @@ function parseConfig(raw: string): Config | null {
   try {
     const parsed = JSON.parse(raw) as Config
     if (!parsed || parsed.version !== 1 || !Array.isArray(parsed.projects)) return null
+    if (parsed.workflows !== undefined) parsed.workflows = readWorkflows(parsed.workflows)
     return parsed
   } catch {
     return null

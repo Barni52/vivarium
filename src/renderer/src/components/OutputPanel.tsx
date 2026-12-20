@@ -29,7 +29,7 @@ const NOTICE_MS = 4000
  * Back has to return to the tree exactly as it was left, scroll and filter
  * included.
  *
- * `vchat` puts it under the chat's hover and radius rules, and is what `Md` in
+ * `vchat` puts it under the chat's hover rules, and is what `Md` in
  * the preview needs to look the way it does in the log.
  */
 export function OutputPanel({ sidebar }: { sidebar: number }): React.ReactElement {
@@ -180,7 +180,7 @@ export function OutputPanel({ sidebar }: { sidebar: number }): React.ReactElemen
                   style={{
                     flex: 1,
                     minWidth: 0,
-                    height: 26,
+                    height: 30,
                     padding: '0 8px',
                     background: 'var(--input)',
                     border: '1px solid var(--border-strong)',
@@ -274,18 +274,9 @@ function NoFolder({ onChoose, onClose }: { onChoose: () => void; onClose: () => 
         <div style={{ color: 'var(--muted)', fontSize: 11.5 }}>Containers see it at /workspace/output.</div>
         <button
           data-fill=""
+          className="control-button"
+          data-tone="primary"
           onClick={onChoose}
-          style={{
-            height: 30,
-            padding: '0 14px',
-            border: 0,
-            background: 'var(--accent)',
-            color: 'var(--accent-fg)',
-            fontFamily: 'inherit',
-            fontSize: 12.5,
-            fontWeight: 500,
-            cursor: 'pointer'
-          }}
         >
           Choose folder
         </button>

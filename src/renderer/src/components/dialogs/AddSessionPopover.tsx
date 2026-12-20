@@ -2,13 +2,8 @@ import React from 'react'
 import type { SessionType } from '@shared/types'
 import { isHostProject, sessionTypesFor } from '@shared/projects'
 import { useStore, defaultSessionName } from '../../state/store'
-import {
-  ADD_SESSION_POPOVER,
-  MONO,
-  SESSION_TYPES,
-  typeLabel,
-  type SessionTypeMeta
-} from '../../theme'
+import { ADD_SESSION_POPOVER, MONO, SESSION_TYPES, typeLabel, type SessionTypeMeta } from '../../theme'
+import { FooterButton } from '../ui'
 import { TypeIcon } from '../Icons'
 
 // New-session picker.
@@ -40,27 +35,18 @@ function Row({
   subtitle: React.ReactNode
   onPick: () => void
 }): React.ReactElement {
-  const [hover, setHover] = React.useState(false)
-
   return (
     <button
       onClick={onPick}
-      onMouseEnter={() => setHover(true)}
-      onMouseLeave={() => setHover(false)}
+      aria-pressed={selected}
+      className="session-choice"
       title={typeLabel(meta.type)}
       style={{
         display: 'flex',
         alignItems: 'center',
         gap: 11,
-        width: '100%',
-        height: 50,
-        padding: '0 16px',
-        border: 0,
-        background: selected ? 'var(--sel)' : hover ? 'var(--sel)' : 'transparent',
-        // same selection bar the sidebar uses for the active session, a touch
-        // heavier here — which row is armed is the one thing you must not
-        // misread before pressing Create
-        boxShadow: selected ? `inset 3px 0 0 ${meta.accent}` : 'none',
+        height: 48,
+        padding: '0 10px',
         cursor: 'pointer',
         textAlign: 'left'
       }}
@@ -142,11 +128,15 @@ export function AddSessionPopover(): React.ReactElement | null {
   }
 
   const onKeyDown = (e: React.KeyboardEvent): void => {
+    if (e.nativeEvent.isComposing) return
     if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
       e.preventDefault()
       step(e.key === 'ArrowDown' ? 1 : -1)
     }
-    if (e.key === 'Enter') void confirm()
+    if (e.key === 'Enter' && e.target instanceof HTMLInputElement) {
+      e.preventDefault()
+      void confirm()
+    }
     if (e.key === 'Escape') {
       e.preventDefault()
       closeDialog()
@@ -173,6 +163,9 @@ export function AddSessionPopover(): React.ReactElement | null {
     <div onClick={closeDialog} style={{ position: 'absolute', inset: 0, zIndex: 45 }}>
       <div
         onClick={(e) => e.stopPropagation()}
+        role="dialog"
+        aria-label="New session"
+        className="menu-surface session-popover"
         onKeyDown={onKeyDown}
         style={{
           position: 'absolute',
@@ -183,7 +176,7 @@ export function AddSessionPopover(): React.ReactElement | null {
           border: '1px solid var(--border)',
           boxShadow: '0 18px 44px -16px var(--shadow)',
           animation: 'vpop .13s ease',
-          paddingBottom: 2
+          maxHeight: `calc(100vh - ${draft.top + 8}px)`
         }}
       >
         <div
@@ -244,6 +237,7 @@ export function AddSessionPopover(): React.ReactElement | null {
             <span style={{ fontSize: 11.5, color: 'var(--dim)' }}>↵ creates</span>
           </div>
           <input
+            aria-label="Name"
             value={draft.name}
             autoFocus
             onChange={(e) => {
@@ -267,42 +261,11 @@ export function AddSessionPopover(): React.ReactElement | null {
           />
         </div>
 
-        <div style={{ display: 'flex', gap: 8, padding: '14px 16px 16px 16px' }}>
-          {/* Names the type it will create: the last chance to notice a row was
-              clicked by mistake, which is cheaper than killing a session. */}
-          <button
-            onClick={() => void confirm()}
-            style={{
-              flex: 1,
-              height: 36,
-              border: 0,
-              background: 'var(--accent)',
-              color: 'var(--accent-fg)',
-              fontSize: 12.5,
-              fontWeight: 500,
-              cursor: 'pointer',
-              whiteSpace: 'nowrap',
-              overflow: 'hidden',
-              textOverflow: 'ellipsis'
-            }}
-          >
+        <div className="dialog-actions">
+          <FooterButton onClick={closeDialog}>Cancel</FooterButton>
+          <FooterButton primary onClick={() => void confirm()}>
             Create {typeLabel(draft.type).toLowerCase()}
-          </button>
-          <button
-            onClick={closeDialog}
-            style={{
-              width: 84,
-              flex: 'none',
-              height: 36,
-              border: '1px solid var(--border)',
-              background: 'transparent',
-              color: 'var(--muted)',
-              fontSize: 12.5,
-              cursor: 'pointer'
-            }}
-          >
-            Cancel
-          </button>
+          </FooterButton>
         </div>
       </div>
     </div>

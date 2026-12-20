@@ -24,6 +24,7 @@ function KindCard({
   const host = kind === 'host'
   return (
     <button
+      aria-pressed={selected}
       onClick={onPick}
       onMouseEnter={() => setHover(true)}
       onMouseLeave={() => setHover(false)}
@@ -39,9 +40,6 @@ function KindCard({
         borderColor: selected ? 'var(--accent)' : 'var(--border-strong)',
         borderRadius: 'var(--radius-sm)',
         background: selected || hover ? 'var(--sel)' : 'transparent',
-        // The same armed-row bar the session picker draws, so "this one" reads
-        // the same way in both places a type is picked.
-        boxShadow: selected ? 'inset 3px 0 0 var(--accent)' : 'none',
         cursor: 'pointer',
         textAlign: 'left'
       }}
@@ -115,33 +113,13 @@ export function AddProject(): React.ReactElement {
   const host = ap.kind === 'host'
 
   return (
-    <Overlay onClose={closeDialog}>
+    <Overlay onClose={closeDialog} center>
       <Panel>
         <div style={{ padding: '20px 24px 4px 24px', flex: 'none' }}>
-          <div
-            style={{
-              fontSize: 11.5,
-              letterSpacing: '.6px',
-              textTransform: 'uppercase',
-              color: 'var(--dim)',
-              marginBottom: 6
-            }}
-          >
-            New project
-          </div>
-          <div style={{ fontSize: 15, fontWeight: 600 }}>Add project</div>
+          <div style={{ fontSize: 18, fontWeight: 600 }}>Add project</div>
         </div>
 
-        <div
-          style={{
-            padding: '16px 24px',
-            overflowY: 'auto',
-            overflowX: 'hidden',
-            display: 'flex',
-            flexDirection: 'column',
-            gap: 18
-          }}
-        >
+        <div className="project-fields">
           <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
             <label style={labelStyle}>Runs in</label>
             <div style={{ display: 'flex', gap: 10 }}>
@@ -167,27 +145,14 @@ export function AddProject(): React.ReactElement {
 
           <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
             <label style={labelStyle}>Base folder</label>
-            <div style={{ display: 'flex' }}>
+            <div className="field-actions">
               <input
                 value={ap.basePath}
                 onChange={(e) => setAp({ basePath: e.target.value })}
                 placeholder="C:\projects\my-service"
                 style={{ ...fieldStyle(true), flex: 1 }}
               />
-              <button
-                onClick={browse}
-                style={{
-                  height: 40,
-                  padding: '0 16px',
-                  background: 'var(--card2)',
-                  border: 0,
-                  borderBottom: '1px solid var(--dim)',
-                  color: 'var(--fg)',
-                  fontSize: 12.5,
-                  cursor: 'pointer',
-                  whiteSpace: 'nowrap'
-                }}
-              >
+              <button className="control-button" onClick={browse}>
                 Browse…
               </button>
             </div>
@@ -224,19 +189,22 @@ export function AddProject(): React.ReactElement {
                   disabled={slim}
                   onChange={(e) => setAp({ port: e.target.value })}
                   placeholder={slim ? '—' : '4200'}
-                  style={{ ...fieldStyle(true), opacity: slim ? 0.5 : 1, cursor: slim ? 'not-allowed' : 'text' }}
+                  style={{
+                    ...fieldStyle(true),
+                    opacity: slim ? 0.5 : 1,
+                    cursor: slim ? 'not-allowed' : 'text'
+                  }}
                 />
               </div>
             </div>
           )}
         </div>
 
-        <div style={{ flex: 'none', display: 'flex', borderTop: '1px solid var(--border)' }}>
-          {/* Names what it will create, like the session picker's button. */}
+        <div className="dialog-actions">
+          <FooterButton onClick={closeDialog}>Cancel</FooterButton>
           <FooterButton primary onClick={createProject}>
             {host ? 'Create host project' : 'Create project'}
           </FooterButton>
-          <FooterButton onClick={closeDialog}>Cancel</FooterButton>
         </div>
       </Panel>
     </Overlay>

@@ -183,6 +183,7 @@ export function TerminalView({
 
   // the guarded fit (see fitNow below) — every resize path goes through it
   const fitNowRef = React.useRef<() => void>(() => {})
+  const focused = useStore((s) => s.selectedSessionId === session.id)
   const visibleRef = React.useRef(visible)
   visibleRef.current = visible
   const setLive = useStore((s) => s.setLive)
@@ -706,11 +707,12 @@ export function TerminalView({
       // a terminal on is the one frame its scrollbar has to be right. Repairing
       // separately costs nothing when nothing is wrong.
       repairIfStuck(term)
+      if (!focused || useStore.getState().dialog || document.querySelector('dialog[open]')) return
       if (findInputRef.current) findInputRef.current.focus()
       else term.focus()
     })
     return () => cancelAnimationFrame(raf)
-  }, [visible, session.id])
+  }, [visible, focused, session.id])
 
   // An agent's searchable surface here is the terminal scrollback. Subscribe
   // to the request itself too: the hit may be the already-selected session.
@@ -853,6 +855,7 @@ function FindBar({
         position: 'absolute',
         top: 8,
         right: 26,
+        maxWidth: 'calc(100% - 34px)',
         zIndex: 6,
         display: 'flex',
         alignItems: 'center',
@@ -947,28 +950,17 @@ function FindBtn({
   onClick: () => void
   children: React.ReactNode
 }): React.ReactElement {
-  const [hover, setHover] = React.useState(false)
   return (
     <button
+      className="panel-icon"
       title={title}
+      aria-label={title}
+      aria-pressed={active}
       onClick={onClick}
-      onMouseEnter={() => setHover(true)}
-      onMouseLeave={() => setHover(false)}
       // The bar lives inside the terminal, so a click here must not pull DOM
       // focus off the input the user is typing into.
       onMouseDown={(e) => e.preventDefault()}
-      style={{
-        width: 24,
-        height: 24,
-        flex: 'none',
-        border: 0,
-        background: active ? 'var(--sel)' : hover ? 'var(--card2)' : 'transparent',
-        color: active ? 'var(--fg)' : hover ? 'var(--fg)' : 'var(--muted)',
-        display: 'flex',
-        alignItems: 'center',
-        justifyContent: 'center',
-        cursor: 'pointer'
-      }}
+      style={{ width: 24, height: 24 }}
     >
       {children}
     </button>

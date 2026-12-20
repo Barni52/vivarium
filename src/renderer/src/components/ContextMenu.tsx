@@ -37,18 +37,44 @@ export function ContextMenu(): React.ReactElement | null {
 
   // Opening a menu must take focus away from the terminal — xterm otherwise
   // keeps DOM focus and keystrokes would leak into it while the menu is up.
-  React.useEffect(() => {
-    if (menu) selectedTerm()?.blur()
-  }, [menu])
+  const previous = React.useRef<Element | null>(null)
+  React.useLayoutEffect(() => {
+    if (!pos) return
+    previous.current = document.activeElement
+    selectedTerm()?.blur()
+    ref.current?.focus({ preventScroll: true })
+  }, [pos])
 
   React.useEffect(() => {
     if (!menu) return
     const onKey = (e: KeyboardEvent): void => {
-      if (e.key === 'Escape') {
-        const onClose = menu.onClose
+      if (e.key === 'Escape' || e.key === 'Tab') {
+        e.preventDefault()
+        e.stopPropagation()
+        const origin = previous.current
         close()
-        if (onClose) requestAnimationFrame(onClose) // return focus to the terminal
+        if (menu.onClose) requestAnimationFrame(menu.onClose)
+        else if (origin instanceof HTMLElement) origin.focus({ preventScroll: true })
+        return
       }
+      if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(e.key)) return
+      e.preventDefault()
+      e.stopPropagation()
+      const rows = Array.from(ref.current?.querySelectorAll<HTMLButtonElement>('button:enabled') ?? [])
+      const index = rows.findIndex((row) => row === document.activeElement)
+      if (!rows.length) return
+      const last = rows.length - 1
+      const next =
+        e.key === 'Home'
+          ? 0
+          : e.key === 'End'
+            ? last
+            : e.key === 'ArrowUp'
+              ? index <= 0
+                ? last
+                : index - 1
+              : (index + 1) % rows.length
+      rows[next].focus()
     }
     // Capture phase, because scroll doesn't bubble: this is how a scrolled
     // *element* dismisses the menu, not just the window. That reach is also the
@@ -61,15 +87,15 @@ export function ContextMenu(): React.ReactElement | null {
     // scrolling can only reach a surface layered above it anyway.
     const onScroll = (e: Event): void => {
       const el = e.target instanceof Element ? e.target : null
-      if (el?.closest('[data-terminal-host]')) return
+      if (ref.current?.contains(el) || el?.closest('[data-terminal-host]')) return
       close()
     }
-    window.addEventListener('keydown', onKey)
+    window.addEventListener('keydown', onKey, true)
     window.addEventListener('blur', close)
     window.addEventListener('resize', close)
     window.addEventListener('scroll', onScroll, true)
     return () => {
-      window.removeEventListener('keydown', onKey)
+      window.removeEventListener('keydown', onKey, true)
       window.removeEventListener('blur', close)
       window.removeEventListener('resize', close)
       window.removeEventListener('scroll', onScroll, true)
@@ -102,6 +128,9 @@ export function ContextMenu(): React.ReactElement | null {
     >
       <div
         ref={ref}
+        role="menu"
+        tabIndex={-1}
+        className="menu-surface context-menu"
         onClick={(e) => e.stopPropagation()}
         style={{
           position: 'absolute',
@@ -112,7 +141,6 @@ export function ContextMenu(): React.ReactElement | null {
           border: '1px solid var(--border)',
           boxShadow: '0 18px 44px -16px var(--shadow)',
           animation: 'vpop .12s ease',
-          padding: 4,
           visibility: pos ? 'visible' : 'hidden'
         }}
       >
@@ -165,39 +193,14 @@ function MenuRow({
   disabled?: boolean
   onSelect: () => void
 }): React.ReactElement {
-  const [hover, setHover] = React.useState(false)
-  const color = disabled ? 'var(--dim)' : danger ? 'var(--danger)' : 'var(--fg)'
-  // Glyphs sit one step below the label in brightness (and brighten with the
-  // row): they're there to be recognised at a glance, not read — a full-strength
-  // icon column would out-shout the words it's labelling.
-  const iconColor = disabled
-    ? 'var(--dim)'
-    : danger
-      ? 'var(--danger)'
-      : hover
-        ? 'var(--muted)'
-        : 'var(--dim)'
-  // Non-danger hover uses the selection color (--sel) — the old --sel was
-  // nearly indistinguishable from the panel background. Danger keeps its red tint.
-  const bg = hover && !disabled ? (danger ? 'var(--danger-soft)' : 'var(--sel)') : 'transparent'
   return (
-    <div
-      onMouseEnter={() => setHover(true)}
-      onMouseLeave={() => setHover(false)}
+    <button
+      type="button"
+      role="menuitem"
+      className="menu-item"
+      data-danger={danger}
+      disabled={disabled}
       onClick={onSelect}
-      style={{
-        display: 'flex',
-        alignItems: 'center',
-        gap: 9,
-        height: 30,
-        padding: '0 12px',
-        fontSize: 12.5,
-        color,
-        background: bg,
-        cursor: disabled ? 'default' : 'pointer',
-        userSelect: 'none',
-        opacity: disabled ? 0.6 : 1
-      }}
     >
       {gutter && (
         <span
@@ -208,7 +211,7 @@ function MenuRow({
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'center',
-            color: iconColor
+            opacity: 0.8
           }}
         >
           {icon}
@@ -231,6 +234,6 @@ function MenuRow({
           {hint}
         </span>
       )}
-    </div>
+    </button>
   )
 }

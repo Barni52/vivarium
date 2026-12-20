@@ -8,7 +8,7 @@ import { Chevron, Eye, Copy, OpenExternal, Trash } from './Icons'
 /** One indent level. A guide runs down the middle of each. */
 const INDENT = 14
 /** Left of the first chevron. */
-const GUTTER = 10
+const GUTTER = 6
 
 interface Row {
   /** the deepest folder of a folded chain, so expansion survives it unfolding */
@@ -101,21 +101,8 @@ function RowAction({
         e.stopPropagation()
         onClick()
       }}
-      style={{
-        width: 22,
-        height: 22,
-        flex: 'none',
-        padding: 0,
-        border: 0,
-        background: 'transparent',
-        color: disabled ? 'var(--dim)' : 'var(--muted)',
-        display: 'flex',
-        alignItems: 'center',
-        justifyContent: 'center',
-        fontFamily: MONO,
-        fontSize: 12.5,
-        cursor: disabled ? 'default' : 'pointer'
-      }}
+      className="panel-icon"
+      style={{ fontFamily: MONO, fontSize: 12.5 }}
     >
       {children}
     </button>
@@ -175,7 +162,7 @@ function TreeRow({
       role="treeitem"
       aria-expanded={isDir ? open : undefined}
       onContextMenu={showMenu}
-      style={{ position: 'relative', height: 28, display: 'flex', alignItems: 'stretch', paddingRight: 6 }}
+      style={{ position: 'relative', height: 30, display: 'flex', alignItems: 'stretch', paddingRight: 3, margin: '0 5px' }}
     >
       {/* Drawn on each row rather than as one long line, so a guide is only ever
           as tall as the rows that are really under that folder. */}

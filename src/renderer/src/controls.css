@@ -1,0 +1,283 @@
+/* Low specificity keeps joined edges (like the split Send button) intentional. */
+:where(
+  button,
+  select,
+  input:not([type='checkbox'], [type='radio'], [type='range'], [type='file']),
+  textarea:not(.xterm-helper-textarea),
+  [role='button'],
+  [data-click],
+  .voutput-row
+) {
+  border-radius: var(--radius-sm);
+}
+.dialog-actions {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 14px 22px;
+  border-top: 1px solid var(--border);
+}
+.control-button,
+.panel-icon,
+.window-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  cursor: pointer;
+}
+.control-button {
+  min-height: 36px;
+  padding: 6px 14px;
+  border: 1px solid var(--border-strong);
+  background: var(--card2);
+  color: var(--fg);
+  font-size: 12.5px;
+  font-weight: 500;
+}
+.control-button:where(:hover:enabled) {
+  background: var(--sel);
+  border-color: var(--dim);
+}
+.control-button[data-tone='quiet-danger'] {
+  color: var(--danger);
+  background: transparent;
+  border-color: var(--border);
+}
+.control-button[data-tone='quiet-danger']:hover:enabled {
+  background: var(--danger-soft);
+  border-color: var(--danger);
+}
+.control-button:is([data-tone='primary'], [data-tone='danger']) {
+  background: var(--accent);
+  border-color: transparent;
+  color: var(--accent-fg);
+  font-weight: 600;
+  transition: filter 0.12s;
+}
+.control-button[data-tone='danger'] {
+  background: var(--danger);
+  color: var(--danger-fg);
+}
+.control-button:is([data-tone='primary'], [data-tone='danger']):enabled:hover {
+  filter: brightness(1.09);
+}
+.control-button:is([data-tone='primary'], [data-tone='danger']):enabled:active,
+.control-button:enabled:active {
+  filter: brightness(0.92);
+}
+.control-button:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+.panel-icon {
+  flex: none;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+}
+.panel-icon:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.panel-icon[aria-pressed='true'],
+.panel-icon:hover:enabled {
+  color: var(--fg);
+  background: var(--sel);
+}
+.panel-icon[data-danger='true']:hover:enabled {
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+.voutput-row .panel-icon:hover:enabled {
+  background: var(--panel);
+}
+.window-icon {
+  width: 34px;
+  height: 30px;
+  border-radius: var(--radius-sm);
+  cursor: default;
+}
+.project-fields {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  padding: 16px 24px 20px;
+  overflow: hidden auto;
+}
+.project-fields > * {
+  flex-shrink: 0;
+}
+.field-actions {
+  display: flex;
+  gap: 8px;
+}
+.field-actions input {
+  flex: 1;
+  min-width: 0;
+}
+.image-toggle {
+  background: var(--input);
+  display: flex;
+  gap: 3px;
+  padding: 3px;
+  height: 38px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+.image-toggle button {
+  flex: 1;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--muted);
+  font-weight: 500;
+  cursor: pointer;
+}
+.image-toggle button:hover {
+  color: var(--fg);
+}
+.image-toggle button[aria-pressed='true'] {
+  background: var(--sel);
+  color: var(--fg);
+  border-color: var(--border-strong);
+  font-weight: 600;
+}
+
+.mount-chip {
+  display: inline-flex;
+  align-items: center;
+  max-width: 100%;
+  gap: 5px;
+  height: 26px;
+  padding: 0 9px;
+  border: 1px solid var(--border);
+  color: var(--fg);
+  background: transparent;
+  cursor: pointer;
+  font-size: 11.5px;
+}
+.mount-chip span {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.mount-chip:hover {
+  background: var(--card2);
+  border-color: var(--dim);
+}
+.mount-chip[aria-pressed='true'] {
+  color: var(--accent);
+  border-color: var(--accent);
+  background: var(--sel);
+}
+.menu-surface {
+  border-radius: var(--radius);
+  max-width: calc(100vw - 12px);
+  overflow: auto;
+}
+.context-menu {
+  padding: 5px;
+  max-height: calc(100vh - 12px);
+  width: max-content;
+}
+.menu-item {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  gap: 9px;
+  min-height: 32px;
+  padding: 5px 10px;
+  text-align: left;
+  border: 0;
+  color: var(--fg);
+  background: transparent;
+  font-size: 12.5px;
+  cursor: pointer;
+}
+.menu-item:disabled {
+  color: var(--dim);
+  opacity: 0.7;
+  cursor: default;
+}
+.menu-item:enabled:is(:hover, :focus-visible) {
+  background: var(--sel);
+}
+.menu-item[data-danger='true']:enabled {
+  color: var(--danger);
+}
+.menu-item[data-danger='true']:enabled:is(:hover, :focus-visible) {
+  background: var(--danger-soft);
+}
+.session-choice {
+  width: calc(100% - 16px);
+  margin: 0 8px;
+  background: transparent;
+  border: 1px solid transparent;
+}
+.session-choice:hover {
+  background: var(--card2);
+}
+.session-choice[aria-pressed='true'] {
+  background: var(--sel);
+  border-color: var(--border-strong);
+}
+.session-popover .dialog-actions {
+  border: 0;
+  padding: 14px 16px 16px;
+}
+.session-popover .control-button[data-tone='primary'] {
+  flex: 1;
+}
+
+.send-mode {
+  background: transparent;
+}
+.send-mode:hover {
+  background: var(--card2);
+}
+.send-mode[aria-pressed='true'] {
+  background: var(--sel);
+}
+
+/* Keep platform rendering when Windows supplies the contrast palette. */
+@media (forced-colors: none) {
+  input[type='checkbox'] {
+    appearance: none;
+    display: inline-grid;
+    vertical-align: middle;
+    place-items: center;
+    width: 15px;
+    height: 15px;
+    flex: none;
+    border-radius: 5px;
+    border: 1px solid var(--dim);
+    background: var(--input);
+    color: var(--accent-fg);
+    cursor: pointer;
+  }
+  input[type='checkbox']:enabled:hover {
+    border-color: var(--focus);
+  }
+  input[type='checkbox']:checked {
+    background: var(--accent);
+    border-color: var(--accent);
+  }
+  input[type='checkbox']:checked::after {
+    content: '';
+    width: 5px;
+    height: 9px;
+    border: solid currentColor;
+    border-width: 0 2px 2px 0;
+    transform: translateY(-1px) rotate(45deg);
+  }
+  input[type='checkbox']:disabled {
+    opacity: .6;
+    cursor: default;
+  }
+}

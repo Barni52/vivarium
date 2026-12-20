@@ -1,6 +1,6 @@
 import React from 'react'
 import { useStore } from '../state/store'
-import { CHAT, MONO } from '../theme'
+import { CHAT } from '../theme'
 
 // What stands in for a session's controls while another running Vivarium has its
 // conversation (see SessionLeases in main/instance.ts): the composer of a chat,
@@ -37,16 +37,8 @@ export function HeldElsewhere({
       </span>
       <button
         onClick={() => takeSession(sessionId)}
-        style={{
-          flex: 'none',
-          fontFamily: MONO,
-          fontSize: 11.5,
-          padding: '4px 12px',
-          border: '1px solid var(--border-strong)',
-          background: 'transparent',
-          color: 'var(--fg)',
-          cursor: 'pointer'
-        }}
+        className="control-button"
+        style={{ flex: 'none' }}
       >
         Move here
       </button>

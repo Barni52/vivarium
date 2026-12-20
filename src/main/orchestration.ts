@@ -5,6 +5,7 @@ import { createServer, type IncomingMessage, type ServerResponse } from 'node:ht
 import { join } from 'node:path'
 import { EFFORT_LEVELS, isEffort } from '@shared/models'
 import { isDiffBase, isHostProject } from '@shared/projects'
+import { groupSessions } from '@shared/workflows'
 import type { ChatEffort, ChatOpenResult, Config, Project, Session, SessionFolder } from '@shared/types'
 import { bridgeDir } from './bridge'
 import { instanceSlot } from './instance'
@@ -140,6 +141,15 @@ const TARGET_CHAT = {
 
 const TOOLS = [
   {
+    name: 'list_workflows',
+    description:
+      'Show your current Vivarium workflows, your role in each, the lead and all member chats with ' +
+      'their project IDs, environment, creator and status. Use this before delegating or reporting back ' +
+      'to distinguish parallel runs. Shared chats can belong to several workflows. Set all to true ' +
+      'to include other workflows. Use list_chats for projects without a worker yet.',
+    inputSchema: { type: 'object', properties: { all: { type: 'boolean' } } }
+  },
+  {
     name: 'list_chats',
     description:
       'List every project and the chats in it. Each chat has an id (the other chat tools take it), ' +
@@ -147,7 +157,8 @@ const TOOLS = [
       'offline (no process running; sending to it starts one if its project is available), or ' +
       'elsewhere (running in another Vivarium window, so it cannot be messaged or stopped from here). ' +
       'Your own chat is marked self. Each project also lists its folders; a chat in one names it as ' +
-      'folder. createdBy, on a chat or a folder, is the id of the chat whose agent created it.',
+      'folder. createdBy, on a chat or a folder, is the id of the chat whose agent created it. ' +
+      'Workflow IDs link to list_workflows.',
     inputSchema: { type: 'object', properties: {} }
   },
   {
@@ -170,7 +181,8 @@ const TOOLS = [
       "Create a chat in a project and send it its first message. The chat is a full Claude Code agent " +
       "working in that project's files. Returns its id. Nothing it writes comes back on its own: if you " +
       'need an answer, ask for one in the prompt, and it arrives as a <chat-message> when the chat sends it. ' +
-      'Fails when the project container is stopped.',
+      'A chat created by a workflow lead or its descendants joins that workflow automatically, ' +
+      'even across projects. Fails when the project container is stopped.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -499,7 +511,8 @@ export class OrchestrationServer {
           result: {
             protocolVersion: typeof asked === 'string' ? asked : PROTOCOL_VERSION,
             capabilities: { tools: {} },
-            serverInfo: { name: 'vivarium', version: app.getVersion() }
+            serverInfo: { name: 'vivarium', version: app.getVersion() },
+            instructions: this.workflowInstructions(caller)
           }
         }
       }
@@ -529,6 +542,8 @@ export class OrchestrationServer {
   /** null for a tool this server does not have */
   private async callTool(name: string, args: ToolArgs, caller: string): Promise<ToolResult | null> {
     switch (name) {
+      case 'list_workflows':
+        return { text: JSON.stringify(this.listWorkflows(caller, args.all === true), null, 2) }
       case 'list_chats':
         return { text: JSON.stringify(this.listChats(caller), null, 2) }
       case 'create_chat':
@@ -584,7 +599,17 @@ export class OrchestrationServer {
    */
   private listChats(caller: string): unknown {
     const { chat } = this.deps
-    return this.deps.readConfig().projects.map((p) => ({
+    const config = this.deps.readConfig()
+    const memberships = new Map<string, string[]>()
+    for (const group of groupSessions(config.projects, config.workflows)) {
+      if (group.id === 'other') continue
+      for (const id of group.members) {
+        const ids = memberships.get(id) ?? []
+        ids.push(group.id)
+        memberships.set(id, ids)
+      }
+    }
+    return config.projects.map((p) => ({
       id: p.id,
       name: p.name,
       kind: isHostProject(p) ? 'host' : 'container',
@@ -600,6 +625,7 @@ export class OrchestrationServer {
           name: s.name,
           model: s.model,
           status: chat.findActivity(s.id) ?? 'offline',
+          ...(memberships.has(s.id) ? { workflows: memberships.get(s.id) } : {}),
           // Only a folder that exists: a dangling id is drawn loose, so it is
           // reported loose too.
           ...(s.folderId && p.folders?.some((f) => f.id === s.folderId) ? { folder: s.folderId } : {}),
@@ -607,6 +633,54 @@ export class OrchestrationServer {
           ...(s.id === caller ? { self: true } : {})
         }))
     }))
+  }
+
+  // Keep mutable names and project data in tool results. The initialization
+  // instructions only describe the authenticated caller's role.
+  private workflowInstructions(caller: string): string {
+    const config = this.deps.readConfig()
+    const mine = groupSessions(config.projects, config.workflows).filter(
+      (g) => g.id !== 'other' && g.members.includes(caller)
+    )
+    const role = mine.some((g) => g.lead === caller)
+      ? 'You are a workflow lead. Coordinate the user’s work here. Use create_chat to delegate to new workers in the appropriate projects when needed. Ask workers to report results with send_to_chat. '
+      : mine.length
+        ? 'You belong to a workflow. Report requested results to the requesting chat with send_to_chat. '
+        : ''
+    return (
+      role +
+      'Use list_workflows to check current membership and roles. Keep parallel runs separate. Membership grants no permissions. Follow each project’s access rules.'
+    )
+  }
+
+  private listWorkflows(caller: string, all: boolean): unknown {
+    const { projects, workflows } = this.deps.readConfig()
+    const sessions = new Map(projects.flatMap((p) => p.sessions.map((s) => [s.id, { p, s }] as const)))
+    return groupSessions(projects, workflows)
+      .filter((g) => g.id !== 'other' && (all || g.members.includes(caller)))
+      .map((g) => ({
+        id: g.id,
+        name: g.name,
+        role: g.lead === caller ? 'lead' : g.members.includes(caller) ? 'member' : 'outside',
+        lead: g.lead || null,
+        chats: g.members.flatMap((id) => {
+          const item = sessions.get(id)
+          if (!item || item.s.type !== 'chat') return []
+          const { p, s } = item
+          return [
+            {
+              id,
+              name: s.name,
+              project: p.id,
+              projectName: p.name,
+              kind: isHostProject(p) ? 'host' : 'container',
+              status: this.deps.chat.findActivity(id) ?? 'offline',
+              ...(s.createdBy ? { createdBy: s.createdBy } : {}),
+              ...(id === caller ? { self: true } : {})
+            }
+          ]
+        })
+      }))
   }
 
   private async createChat(args: ToolArgs, caller: string): Promise<ToolResult> {
