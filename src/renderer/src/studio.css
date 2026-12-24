@@ -284,10 +284,14 @@
     display: none;
   }
 }
+/* One centred measure for the log and the composer: 960px on a Full HD screen,
+   1120px on a 2K one. In `vw`, never `%`: a share of the pane re-wrapped every
+   line while the sidebar was dragged, and this only re-centres. Zoom scales it,
+   so a line holds the same words at any size. */
 [data-density='comfortable'] .reading-column,
 [data-density='comfortable'] .writing-column {
   margin-inline: auto;
-  max-width: clamp(860px, 74%, 1090px);
+  max-width: clamp(960px, 45vw, 1120px);
 }
 [data-density='comfortable'] .reading-column .user-turn {
   width: fit-content;

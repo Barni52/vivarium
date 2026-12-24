@@ -103,6 +103,17 @@ export function ProjectRow({ project }: { project: Project }): React.ReactElemen
   // changes what its row is allowed to say (see @shared/projects).
   const host = isHostProject(project)
 
+  // Just created: a list longer than the window put it below the fold.
+  const headerRef = React.useRef<HTMLDivElement>(null)
+  const reveal = useStore((s) => s.revealProject === project.id)
+  React.useEffect(() => {
+    if (!reveal) return
+    headerRef.current?.scrollIntoView({ block: 'center' })
+    headerRef.current?.focus({ preventScroll: true })
+    const t = setTimeout(() => useStore.setState({ revealProject: null }), 2000)
+    return () => clearTimeout(t)
+  }, [reveal])
+
   const showMenu = (e: React.MouseEvent): void => {
     e.preventDefault()
     e.stopPropagation()
@@ -283,6 +294,7 @@ export function ProjectRow({ project }: { project: Project }): React.ReactElemen
         // Both readings of `hover` are the header's own (its fill, and which
         // control it shows on the right), so there is nothing the wrapper needed
         // it for. A session row draws its own hover; the project draws its own.
+        ref={headerRef}
         onMouseEnter={() => setHover(true)}
         onMouseLeave={() => setHover(false)}
         draggable
@@ -330,7 +342,7 @@ export function ProjectRow({ project }: { project: Project }): React.ReactElemen
           padding: '5px 8px 5px 6px',
           borderRadius: 'var(--radius-sm)',
           cursor: 'pointer',
-          background: hover ? 'var(--sel)' : 'transparent',
+          background: reveal ? 'var(--focus-soft)' : hover ? 'var(--sel)' : 'transparent',
           transition: 'background-color .1s',
           boxShadow:
             dropIndicator === 'before'
@@ -383,10 +395,16 @@ export function ProjectRow({ project }: { project: Project }): React.ReactElemen
             >
               {project.name}
             </span>
-            {/* Beside the name rather than in the right-hand slot the container
-                square uses: that slot turns into the "+" on hover, and this is
-                not a state that should vanish when you point at it. `flex:
-                none` so a long name ellipsises and the tag stays whole. */}
+          </span>
+
+          {/* Path and branch are stacked, not side by side: sharing one line
+              meant a long path and a long branch each ate the other's room, and
+              both ellipsised while half the sidebar sat empty. Stacked, each
+              gets the full width. Both line-heights are stated so the three
+              lines add up to a known height — see `minHeight` on the header.
+              The host tag is down here and not beside the name, which needs the
+              room more than a path does. */}
+          <span style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
             {host && (
               <span
                 style={{
@@ -395,39 +413,32 @@ export function ProjectRow({ project }: { project: Project }): React.ReactElemen
                   border: '1px solid var(--border-strong)',
                   borderRadius: 'var(--radius-sm)',
                   color: 'var(--muted)',
-                  fontSize: 10,
+                  fontSize: 9.5,
                   fontWeight: 600,
                   letterSpacing: '.6px',
                   textTransform: 'uppercase',
-                  // 13 + the 2px of border is the name's own 15px line, so the
-                  // tag adds no height to the row the `minHeight` note counts.
-                  lineHeight: '13px'
+                  // 11 + the 2px of border: no taller than the path beside it.
+                  lineHeight: '11px'
                 }}
               >
                 host
               </span>
             )}
-          </span>
-
-          {/* Path and branch are stacked, not side by side: sharing one line
-              meant a long path and a long branch each ate the other's room, and
-              both ellipsised while half the sidebar sat empty. Stacked, each
-              gets the full width. Both line-heights are stated so the three
-              lines add up to a known height — see `minHeight` on the header. */}
-          <span
-            title={project.basePath}
-            style={{
-              minWidth: 0,
-              fontFamily: MONO,
-              fontSize: 10.5,
-              lineHeight: 1.2,
-              color: 'var(--muted)',
-              overflow: 'hidden',
-              textOverflow: 'ellipsis',
-              whiteSpace: 'nowrap'
-            }}
-          >
-            {project.basePath}
+            <span
+              title={project.basePath}
+              style={{
+                minWidth: 0,
+                fontFamily: MONO,
+                fontSize: 10.5,
+                lineHeight: 1.2,
+                color: 'var(--muted)',
+                overflow: 'hidden',
+                textOverflow: 'ellipsis',
+                whiteSpace: 'nowrap'
+              }}
+            >
+              {project.basePath}
+            </span>
           </span>
 
           {branch && (

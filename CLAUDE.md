@@ -39,11 +39,12 @@ electron-vite, three build targets, aliases `@shared` / `@renderer`.
   review sit together. Agents run the same writer through the `write_branch_diff` tool, and read
   the branch itself through `get_branch` (the `.git` a container chat cannot see). The base
   is per project (`resolveDiffBase`: `Project.diffBase`, then `origin/HEAD`, then the old global
-  `Config.diffBase`, then `origin/master`) unless an agent names one for that one diff, and
-  `isDiffBase` (`@shared/projects`) guards it, because git reads an argument starting with `-` as
-  an option. **The diff covers the whole repository, not the mounts**, by the user's decision:
-  the output folder is mounted into every container, so this knowingly lets a container agent
-  read backend changes. `commit_changes` stays on the mount scope (`git add -A` / `git commit --
+  `Config.diffBase`, then the first of `origin/master`, `origin/main`, `main`, `master` that
+  exists) unless an agent names one for that one diff. A diff that fails writes nothing, and one
+  that leaves uncommitted files out says so. `isDiffBase` (`@shared/projects`) guards it, because
+  git reads an argument starting with `-` as an option. **The diff covers the whole repository,
+  not the mounts**, by the user's decision: the output folder is mounted into every container, so
+  this knowingly lets a container agent read backend changes. `commit_changes` stays on the mount scope (`git add -A` / `git commit --
   <mounts>`, so a hand-staged file elsewhere stays out), only when the checkout is on the branch
   the agent names; it never checks out and never pushes.
 - `clipboard.ts` — Ctrl+V image paste → PNG in the project clip dir (mounted at `/clip`).
@@ -183,8 +184,9 @@ longer holds, because an agent's delete gets no `confirmKill` to do it.
   kinds write the same container-side transcript — so only the in-flight turn is lost.
 - Runtime state (container running, live ptys) is **queried live, never persisted**. `config.json`
   holds projects/mounts/sessions/settings and is written through `ConfigStore.mutate` (atomic
-  temp-file + rename). Nine deliberate exceptions, all user preferences or facts that *cannot* be
-  queried: `Session.model`, `Session.effort`, `Config.chatZoom`, `Config.chatBusySend`, `Session.mcpServers` (attached
+  temp-file + rename). Ten deliberate exceptions, all user preferences or facts that *cannot* be
+  queried: `Session.model`, `Session.effort`, `Config.chatZoom`, `Config.chatBusySend`,
+  `Config.defaultChatModel` (seeds `Session.model` in `createSession`, never touches a chat that exists), `Session.mcpServers` (attached
   over a control channel that ends with the process, logins included),
   `Session.previousClaudeSessionIds` + `Config.pendingTranscriptDeletes` (and its host twin
   `pendingHostTranscriptDeletes`), `Session.rewound`, and
@@ -331,6 +333,11 @@ the reasoning.
   path is identical from any container, so `execArgs` picks `--resume` itself and nothing is
   copied. The pty, the scrollback and the mounts do not follow. `moveSession` kills the pty
   silently, because it kills before rewriting config.
+- **A program copies with OSC 52, and xterm ignores it unless handled** (`TerminalView`): Claude Code's
+  "c to copy" on the login screen, and every mouse selection in its full-screen mode, where it owns the
+  mouse. Writes only, and only from the selected session: a read request is never answered, or a
+  container could see the Windows clipboard. Links (OSC 8) go through `linkHandler`, which xterm also
+  calls for a right-click and for a drag, so it checks for both.
 - **No "Clear" in the terminal context menu** — `clear()` drops the whole 50k-line scrollback with
   no confirmation. The shell's own `clear`/`cls` covers the intent.
 - **The focus ring is a `box-shadow`, not an `outline`** (`GLOBAL_CSS`): every field in this app
@@ -594,7 +601,8 @@ the reasoning.
   MCP from creator IDs and explicitly selected sessions, projects and folders.
   MCP initialization describes the caller’s role. `list_workflows` reads current
   membership on each call. Keep names in tool results and out of server instructions.
-  Membership does not authorize actions or change message delivery.
+  Membership does not authorize actions or change message delivery. Every delete
+  runs `pruneWorkflows` in its own mutate, so no workflow outlives its lead.
 
 - **Every chat can reach every chat, by the user's decision.** All projects, host ones included,
   any depth, always on, no hop limit — and that knowingly steps around the selective mounts (a
@@ -772,6 +780,8 @@ the reasoning.
   grows the last row rather than adding one. `pinned` keeps it from yanking a reader who scrolled
   up: **any** move up drops it (a wheel up before the scroll even lands), and only coming back
   within 40px re-arms it — read as "within 40px stays pinned", a slow scroll could not get out.
+  A move the layout made is not the reader's: scroll events within `RESIZE_SETTLE_MS` of a size
+  change never drop it, or dragging the sidebar lost the tail.
   **Corollary, binding the pinned bands and everything in the
   log: a hover may not change a height.** The question card's preview pane reserves the tallest
   option's space with `visibility`; do not compute it against font metrics.
@@ -812,10 +822,12 @@ the reasoning.
   once frozen — which takes agreement in three places (`settleTurn`, `freezeTurnClock`, the
   store's `applyEntries`).
 - **Chat zoom is CSS `zoom` on the two columns, never on the view root** — a zoomed
-  `position:absolute; inset:0` box scales its own edges. There is no `max-width` on either column:
-  the window is the measure. Both share `CHAT_EDGE` and must keep sharing it, or the log and the
-  box you answer in stop lining up. `chatZoom` is persisted and shared by every chat; the chords
-  are Ctrl +/-/0 and Ctrl+wheel, written down in the log's context menu.
+  `position:absolute; inset:0` box scales its own edges. Both columns are one centred
+  measure (960px at Full HD, 1120px at 2K, in `studio.css`; the app is used full screen on both),
+  the user's choice over a full-width log. It follows the window and never the pane, or dragging
+  the sidebar re-wraps the text. Both share it, `CHAT_EDGE` and one parent beside the side panel,
+  or the log and the box you answer in stop lining up. `chatZoom` is persisted and shared by every
+  chat; the chords are Ctrl +/-/0 and Ctrl+wheel, written down in the log's context menu.
 - **Copying out of the log answers with markdown, and the unit is a block, never a character.**
   Each rendered block carries the source lines it came from (`data-md-from`/`-to`; `Md`'s container
   holds the lines in a `WeakMap`, not in a `data-` attribute, which would stamp every message's

@@ -319,6 +319,11 @@ export interface Config {
    */
   chatBusySend?: ChatSendMode
   /**
+   * The model a new chat starts on, in every project, as `--model` spells it.
+   * Absent means `DEFAULT_CHAT_MODEL`. An agent's `create_chat` may name another.
+   */
+  defaultChatModel?: string
+  /**
    * Conversations owed a delete: bare Claude conversation uuids, enqueued in the
    * *same* atomic mutate that removes the session or project that owned them.
    *
@@ -383,6 +388,8 @@ export interface DiffResult {
   folder?: string
   /** how big the diff is, when git produced one */
   stats?: DiffStats
+  /** files changed in the working tree, which a branch diff does not cover */
+  uncommitted?: number
 }
 
 /** A diff's size: `git diff --numstat`, summed. */
@@ -1259,8 +1266,8 @@ export interface ChatOpenResult {
   ok: boolean
   /**
    * 'container-stopped' | 'docker-missing' | 'not-found' | 'spawn-failed', and
-   * for a host chat 'claude-missing' — which, unlike the first and the last, the
-   * renderer does not retry: no amount of waiting installs Claude Code.
+   * for a host chat 'claude-missing' or 'folder-missing' — which, unlike the
+   * first and the last, the renderer does not retry: waiting fixes neither.
    */
   reason?: string
   message?: string

@@ -1,4 +1,4 @@
-import type { Project } from './types'
+import type { Config, Project } from './types'
 
 // Shared by the UI and MCP. Never move a session, modify a mount or send messages
 // to establish membership. IDs survive renames and do not depend on host paths.
@@ -51,6 +51,40 @@ export function readWorkflows(value: unknown): Workflow[] {
 }
 
 export const folderKey = (project: string, folder: string): string => JSON.stringify([project, folder])
+
+/**
+ * Drop what no longer exists from every workflow, and a workflow with nothing
+ * left. Run inside the mutate that removes a session, folder or project, or the
+ * sidebar keeps an empty heading for it.
+ *
+ * A removed lead's workers outlive it, and belonged only through it, so they are
+ * written in by name.
+ */
+export function pruneWorkflows(config: Config): void {
+  if (!config.workflows) return
+  const sessions = config.projects.flatMap((p) => p.sessions)
+  const alive = new Set(sessions.map((s) => s.id))
+  const projects = new Set(config.projects.map((p) => p.id))
+  const folders = new Set(config.projects.flatMap((p) => (p.folders ?? []).map((f) => folderKey(p.id, f.id))))
+  config.workflows = config.workflows.flatMap((w) => {
+    const orphaned = !!w.lead && !alive.has(w.lead)
+    const kept = new Set(w.sessions.filter((id) => alive.has(id)))
+    if (orphaned) {
+      const family = new Set([w.lead])
+      for (const parent of family) for (const s of sessions) if (s.createdBy === parent) family.add(s.id)
+      family.delete(w.lead)
+      for (const id of family) kept.add(id)
+    }
+    const next: Workflow = {
+      ...w,
+      lead: orphaned ? '' : w.lead,
+      sessions: [...kept],
+      projects: w.projects.filter((id) => projects.has(id)),
+      folders: w.folders.filter((key) => folders.has(key))
+    }
+    return next.lead || next.sessions.length || next.projects.length || next.folders.length ? [next] : []
+  })
+}
 
 export function groupSessions(projects: Project[], workflows: Workflow[] = []): Group[] {
   const rows = projects.flatMap((p) => p.sessions.map((s) => ({ p, s })))

@@ -200,7 +200,7 @@ export function Launcher(): React.ReactElement {
               }}
             />
             <span role="status" style={{ color: 'var(--dim)' }}>
-              {matches.length} results
+              {matches.length} {matches.length === 1 ? 'result' : 'results'}
             </span>
           </div>
           <div

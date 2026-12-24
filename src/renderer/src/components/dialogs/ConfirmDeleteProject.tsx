@@ -2,9 +2,11 @@ import React from 'react'
 import { useStore } from '../../state/store'
 import { Overlay, Panel, FooterButton } from '../ui'
 import { MONO } from '../../theme'
+import { isHostProject } from '@shared/projects'
 
 export function ConfirmDeleteProject(): React.ReactElement | null {
   const target = useStore((s) => s.deleteTarget)
+  const project = useStore((s) => s.config.projects.find((p) => p.id === s.deleteTarget?.id))
   const closeDialog = useStore((s) => s.closeDialog)
   const confirmDeleteProject = useStore((s) => s.confirmDeleteProject)
 
@@ -20,10 +22,24 @@ export function ConfirmDeleteProject(): React.ReactElement | null {
             <span style={{ color: 'var(--fg)', fontFamily: MONO }}>
               {target.name}
             </span>{' '}
-            and all its sessions, and force-removes its container. Any chat session’s{' '}
+            and all its sessions{project && !isHostProject(project) && ', and force-removes its container'}. Any chat session’s{' '}
             <b style={{ color: 'var(--fg)' }}>conversation is deleted with it</b>. Your folders on
             the host are not touched.
           </div>
+          {/* Two projects may share a name; the folder is what tells them apart. */}
+          {project?.basePath && (
+            <div
+              style={{
+                marginTop: 10,
+                fontFamily: MONO,
+                fontSize: 11.5,
+                color: 'var(--dim)',
+                overflowWrap: 'anywhere'
+              }}
+            >
+              {isHostProject(project) ? 'Host' : 'Container'} · {project.basePath}
+            </div>
+          )}
         </div>
         <div className="dialog-actions">
           <FooterButton onClick={closeDialog}>

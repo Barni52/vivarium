@@ -118,6 +118,18 @@ export function fieldStyle(mono?: boolean): React.CSSProperties {
   }
 }
 
+/** Why a form cannot be sent, beside the field or the button it is about. */
+export function FieldError({ children }: { children: React.ReactNode }): React.ReactElement {
+  return (
+    <div
+      role="alert"
+      style={{ flex: 1, minWidth: 0, fontSize: 11.5, lineHeight: 1.5, color: 'var(--danger)', overflowWrap: 'anywhere' }}
+    >
+      {children}
+    </div>
+  )
+}
+
 export function FooterButton({
   primary,
   danger,

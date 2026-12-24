@@ -196,6 +196,13 @@ export function SessionRow({ project, session }: { project: Project; session: Se
   // has done rather than how long you have been away from your desk.
   const until = waiting ? waitingSince : undefined
 
+  // Next to a "!", how stale the flag is — one you left sitting for an hour means
+  // something different from one raised ten seconds ago. Next to a working or
+  // waiting agent, this turn's duration.
+  const duration = isAgent && since && (badge || working) && (
+    <Elapsed since={since} until={until} style={durationStyle} />
+  )
+
   const bg = selected ? 'var(--tint)' : hover ? 'var(--sel)' : 'transparent'
   const nameColor = selected || hover ? 'var(--fg)' : 'var(--hint)'
 
@@ -290,7 +297,8 @@ export function SessionRow({ project, session }: { project: Project; session: Se
         display: 'flex',
         alignItems: 'center',
         gap: 8,
-        height: 'var(--row)',
+        // The model has its own line, so the name is only cut by the row itself.
+        height: model ? 'calc(var(--row) + 12px)' : 'var(--row)',
         borderRadius: 'var(--radius-sm)',
         // The 10 here is half of the 30px indent — the rail in ProjectRow is the
         // other 20. Changing either without the other moves the session glyphs
@@ -343,24 +351,43 @@ export function SessionRow({ project, session }: { project: Project; session: Se
           }}
         />
       ) : (
-        <span
-          title={model ? `${session.name} · ${modelName(model)}` : session.name}
-          style={{
-            flex: 1,
-            // `minWidth: 0` is what makes the ellipsis real. A flex item's
-            // automatic minimum size is its content, so without it a long
-            // session name pushes the row wider than the sidebar instead of
-            // truncating, and `textOverflow` never fires.
-            minWidth: 0,
-            fontSize: 13,
-            fontWeight: selected ? 600 : 400,
-            color: nameColor,
-            overflow: 'hidden',
-            textOverflow: 'ellipsis',
-            whiteSpace: 'nowrap'
-          }}
-        >
-          {session.name}
+        // `minWidth: 0` is what makes the ellipsis real. A flex item's automatic
+        // minimum size is its content, so without it a long session name pushes
+        // the row wider than the sidebar instead of truncating.
+        <span style={{ flex: 1, minWidth: 0 }}>
+          <span
+            title={session.name}
+            style={{
+              display: 'block',
+              fontSize: 13,
+              lineHeight: 1.3,
+              fontWeight: selected ? 600 : 400,
+              color: nameColor,
+              overflow: 'hidden',
+              textOverflow: 'ellipsis',
+              whiteSpace: 'nowrap'
+            }}
+          >
+            {session.name}
+          </span>
+          {model && (
+            <span
+              title={`Model: ${model}`}
+              style={{
+                display: 'flex',
+                gap: 6,
+                marginTop: 1,
+                fontFamily: MONO,
+                fontSize: 11,
+                lineHeight: 1.3,
+                color: 'var(--dim)',
+                whiteSpace: 'nowrap'
+              }}
+            >
+              {modelName(model).toLowerCase()}
+              {duration}
+            </span>
+          )}
         </span>
       )}
 
@@ -398,23 +425,6 @@ export function SessionRow({ project, session }: { project: Project; session: Se
       </div>
 
       <span style={{ display: hover || editing ? 'none' : 'contents' }}>
-        {/* The full model remains in the name tooltip on narrow sidebars. */}
-        {model && (
-          <span
-            className="sidebar-model"
-            title={`Model: ${model}`}
-            style={{
-              flex: 'none',
-              fontFamily: MONO,
-              fontSize: 11,
-              color: 'var(--dim)',
-              whiteSpace: 'nowrap'
-            }}
-          >
-            {modelName(model).toLowerCase()}
-          </span>
-        )}
-
         {/* Its own slot, left of the status, so it sits beside working dots or the
             →N instead of taking their place. Not beside a filled "?": that is the
             same question, flagged and not yet seen. */}
@@ -425,12 +435,7 @@ export function SessionRow({ project, session }: { project: Project; session: Se
           />
         )}
 
-        {/* Next to a "!", how stale the flag is — one you left sitting for an hour
-            means something different from one raised ten seconds ago. Next to a
-            working or waiting agent, this turn's duration. */}
-        {isAgent && since && (badge || working) && (
-          <Elapsed since={since} until={until} style={durationStyle} />
-        )}
+        {!model && duration}
 
         {badge && (
           /* "?" in the agent accent = blocked on the user (urgent — the whole turn

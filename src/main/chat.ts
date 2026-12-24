@@ -30,6 +30,7 @@ import type { SessionLeases } from './instance'
 import { describeRelay, wrapMessage } from './relay'
 import {
   askHostClaude,
+  folderMissing,
   hostConversationExists,
   listHostCommandFiles,
   readHostSubagentLog,
@@ -45,6 +46,7 @@ import {
   ChatMapper,
   blockIdAt,
   completeLines,
+  markCancelled,
   parseNdjson,
   parseQuestions,
   takeTurn,
@@ -208,7 +210,16 @@ function provisionalTitle(text: string): string | null {
  */
 function titlePrompt(entries: ChatEntry[]): string | null {
   const said = (role: 'you' | 'claude'): ChatEntry[] =>
-    entries.filter((e) => e.kind === 'text' && e.role === role && e.md.trim().length > 0)
+    entries.filter(
+      (e) =>
+        e.kind === 'text' &&
+        e.role === role &&
+        e.md.trim().length > 0 &&
+        // `/compact` and `/effort high` are said to the app, not to the agent.
+        // Left in, the retitle a compaction arms named the chat "Compacting
+        // conversation context".
+        !(role === 'you' && LOCAL_COMMANDS.has(leadingCommand(e.md) ?? ''))
+    )
   const yours = said('you')
   const theirs = said('claude')
   if (yours.length === 0) return null
@@ -444,6 +455,22 @@ const SILENCE_BUSY_MS = 600_000
  * which needs no list at all.
  */
 const SLOW_COMMANDS = new Set(['compact'])
+
+/** Commands about the session itself, which say nothing about its subject. */
+const LOCAL_COMMANDS = new Set([
+  'clear',
+  'compact',
+  'config',
+  'context',
+  'cost',
+  'effort',
+  'login',
+  'logout',
+  'mcp',
+  'model',
+  'status',
+  'usage'
+])
 
 /** The `/name` a message leads with, lowercased — `null` when it is not one. */
 function leadingCommand(text: string): string | null {
@@ -1014,7 +1041,7 @@ function containerRuntime(docker: DockerService, project: Project): ChatRuntime 
       // an explicit user action, and the placeholder that says so is also the
       // one screen where "no history while the container is stopped" becomes
       // visible.
-      if (!(await docker.isRunning(project))) return { ok: false, reason: 'container-stopped' }
+      if (!(await docker.isReady(project))) return { ok: false, reason: 'container-stopped' }
       return null
     },
     async spawn(session, conversationExists, mcpConfig) {
@@ -1054,6 +1081,9 @@ function hostRuntime(project: Project): ChatRuntime {
           reason: 'claude-missing',
           message: 'claude.exe / claude.cmd not found on PATH or in ~/.local/bin'
         }
+      }
+      if (folderMissing(project.basePath)) {
+        return { ok: false, reason: 'folder-missing', message: project.basePath }
       }
       return null
     },
@@ -1213,6 +1243,21 @@ export class ChatService {
     if (!l?.proc) return null
     if (l.pending.size > 0) return 'waiting'
     return l.turnRunning ? 'working' : 'idle'
+  }
+
+  /**
+   * What stopped the latest turn, if something did. An agent asks through
+   * `list_chats`: a worker that is signed out is idle like one that is done.
+   */
+  findProblem(sessionId: string): string | null {
+    const l = this.live.get(sessionId)
+    if (!l || l.turnRunning) return null
+    for (let i = l.entries.length - 1; i >= 0; i--) {
+      const e = l.entries[i]
+      if (e.kind === 'stop' && e.tone === 'alert') return e.text
+      if (e.kind === 'text') return null
+    }
+    return null
   }
 
   liveIds(): string[] {
@@ -2027,6 +2072,16 @@ export class ChatService {
   }
 
   private init(l: Live, f: Json): void {
+    // The transcript is filed under *this* id. After a `/clear` the CLI (seen on
+    // 2.1.357) announces one id in `conversation_reset` and then writes to
+    // another, and keeping the announced one pointed every later read, and the
+    // delete, at a file that does not exist: the chat reopened empty.
+    const id = str(f.session_id)
+    const current = l.session.claudeSessionId
+    if (id && current && id !== current) {
+      l.session = { ...l.session, claudeSessionId: id }
+      this.onConversationReset(l.session.id, id, current)
+    }
     const model = str(f.model)
     // The model this turn is running on, which is not necessarily the chat's:
     // this frame is emitted at the *start* of a turn, and a turn whose command or
@@ -2039,7 +2094,8 @@ export class ChatService {
         const o = obj(s)
         return o ? str(o.name) : str(s)
       })
-    ].filter(Boolean)
+      // A leading `__` is the CLI's own plumbing (`__remote-workflow`).
+    ].filter((c) => c && !/^\/?__/.test(c))
     if (commands.length) {
       // Replaced, not merged: this is the authority, and it is the one reading
       // that can also *drop* a command — a skill deleted since the last scan is
@@ -2432,6 +2488,12 @@ export class ChatService {
           }
         ])
       }
+      // The settle that would sweep these never runs for an aborted turn, and
+      // until a reopen they stood as failures quoting the refusal addressed to
+      // the model.
+      const cut = markCancelled(l.entries.filter((e) => e.turn === turn))
+      for (const e of cut) l.bodies.delete(e.id)
+      if (cut.length) this.upsert(l, cut)
       // An interrupted turn has nothing to freeze to: turn_duration is a
       // transcript line type and a killed turn writes no assistant line at all.
       // Manufacturing a number was rejected on both routes — one subtracts across

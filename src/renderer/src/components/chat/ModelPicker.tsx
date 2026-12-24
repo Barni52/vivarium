@@ -1,7 +1,7 @@
 import React from 'react'
 import { CaretDown } from '@phosphor-icons/react/dist/csr/CaretDown'
 import type { ChatModelOption, ChatEffort, Session } from '@shared/types'
-import { EFFORT_LEVELS, modelName, modelOptionLabel } from '@shared/models'
+import { DEFAULT_CHAT_MODEL, EFFORT_LEVELS, modelName, modelOptionLabel } from '@shared/models'
 import { useStore } from '../../state/store'
 import { Check } from '../Icons'
 import { Flyout } from '../Flyout'
@@ -22,6 +22,8 @@ export function ModelPicker({
   const [failed, setFailed] = React.useState(false)
   const setModel = useStore((s) => s.setChatModel)
   const setEffort = useStore((s) => s.setChatEffort)
+  const starting = useStore((s) => s.config?.defaultChatModel ?? DEFAULT_CHAT_MODEL)
+  const setStarting = useStore((s) => s.setDefaultChatModel)
   // Refresh on each open. The first request during startup can have only the
   // fallback aliases. Main caches the CLI's actual reply for this project.
   React.useEffect(() => {
@@ -46,6 +48,12 @@ export function ModelPicker({
   const supported = new Set(picked ? picked.effortLevels : models?.flatMap((m) => m.effortLevels ?? []))
   const levels = EFFORT_LEVELS.filter((l) => supported.has(l))
   const name = modelName(model ?? session.model ?? null)
+  // The default is shared by every project and each project's CLI has its own
+  // list, so this list may spell it as an alias or not have it at all. A missing
+  // one keeps an option of its own, or the select would show another model.
+  const usable = models?.filter((m) => !m.disabled) ?? []
+  const startingOption =
+    usable.find((m) => m.value === starting) ?? usable.find((m) => m.detail === starting)
   return (
     <>
       <button
@@ -104,6 +112,20 @@ export function ModelPicker({
               ) : (
                 <p>Unavailable for this model</p>
               )}
+              <label className="starting-model">
+                New chats start on
+                <select
+                  value={startingOption?.value ?? starting}
+                  onChange={(e) => void setStarting(e.target.value)}
+                >
+                  {!startingOption && <option value={starting}>{modelName(starting)}</option>}
+                  {usable.map((m) => (
+                    <option key={m.value} value={m.value}>
+                      {modelOptionLabel(m.value, m.label, m.detail)}
+                    </option>
+                  ))}
+                </select>
+              </label>
             </>
           )}
         </Flyout>

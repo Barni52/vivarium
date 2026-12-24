@@ -99,20 +99,14 @@ const COMPOSER_MIN_MAX = 180
  */
 const COMPOSER_MIN_H = 24
 
-// There was a `columnMax(zoom)` here: the reading column's 880px `max-width`,
-// divided back out below 1× because a `max-width` on a zoomed box is in *zoomed*
-// pixels, so zooming out used to pull both edges of the page in from the window.
-// The measure is gone (see CHAT_EDGE) and the whole problem goes with it — the
-// log and the composer are plain auto-width blocks now, which fill their
-// scroller at every factor exactly the way browser zoom behaves, and the only
-// thing `zoom` still changes is the size of the type. All that is left to keep
-// in step is the side padding, and both take it from EDGE.
-
 /** One stable empty list, so an undrawn log gives React nothing new to compare. */
 const NO_ROWS: ChatEntry[] = []
 
 /** How often a hidden chat's view takes in what its chat has done since. */
 const HIDDEN_REFRESH_MS = 1000
+
+/** How long after a change of size the log may still be moved by it. */
+const RESIZE_SETTLE_MS = 300
 
 /**
  * A chat's state, read at most once a second while its view is hidden.
@@ -364,7 +358,32 @@ export const ChatView = React.memo(function ChatView({
    */
   const [atTail, setAtTail] = React.useState(true)
   /** the log's `scrollTop` at the last scroll event, to tell which way it moved */
-  const lastTop = React.useRef(0)
+  /** the log's scroll position and size, as of the last look at them */
+  const last = React.useRef({ top: 0, range: 0, height: 0 })
+  /** when the log or its content last changed size */
+  const sizedAt = React.useRef(0)
+  /** a button is down on the log or its rail: a drag, which is a scroll of yours */
+  const held = React.useRef(false)
+  React.useEffect(() => {
+    // A middle click leaves Chromium's own autoscroll running after the button
+    // is up, until the next press.
+    const up = (e: PointerEvent): void => {
+      if (e.button !== 1) held.current = false
+    }
+    window.addEventListener('pointerup', up)
+    window.addEventListener('pointercancel', up)
+    return () => {
+      window.removeEventListener('pointerup', up)
+      window.removeEventListener('pointercancel', up)
+    }
+  }, [])
+  /** Back to the bottom, if the log is following it. */
+  const stick = React.useCallback((): void => {
+    const el = logRef.current
+    if (!el || !pinned.current) return
+    el.scrollTop = el.scrollHeight
+    last.current = { top: el.scrollTop, range: el.scrollHeight, height: el.clientHeight }
+  }, [])
   /** when the last Esc landed, for the pair that opens the revert picker */
   const escAt = React.useRef(0)
   const zoom = useStore((s) => s.chatZoom)
@@ -402,6 +421,11 @@ export const ChatView = React.memo(function ChatView({
   // an open finding a chat held is itself what first sets `elsewhere`, and every
   // such chat would then read its whole transcript twice at launch.
   const elsewhere = useStore((s) => !!s.elsewhere[session.id])
+  const newest = chat?.entries[chat.entries.length - 1]
+  const unreachable =
+    chat && !chat.open && !chat.opening && !elsewhere && !(newest?.kind === 'stop' && newest.retry)
+      ? describeUnreachable(chat.reason, chat.reasonDetail, host)
+      : null
   const settled = !!chat?.open && !chat.opening
   const stale = settled && !!chat?.readOnly !== elsewhere
   React.useEffect(() => {
@@ -435,17 +459,17 @@ export const ChatView = React.memo(function ChatView({
     const el = logRef.current
     const content = contentRef.current
     if (!el || !content) return
-    const stick = (): void => {
-      if (pinned.current) el.scrollTop = el.scrollHeight
-    }
-    const ro = new ResizeObserver(stick)
+    const ro = new ResizeObserver(() => {
+      sizedAt.current = performance.now()
+      stick()
+    })
     ro.observe(content)
     // The scroller too, not only its content: a composer growing to three lines
     // takes height *away* from the log without changing anything inside it, and
     // the tail would slide out from under the box you are typing in.
     ro.observe(el)
     return () => ro.disconnect()
-  }, [])
+  }, [stick])
 
   /**
    * Put the newest row on screen and re-arm the tail pin.
@@ -460,9 +484,8 @@ export const ChatView = React.memo(function ChatView({
     // move the log would otherwise leave the control on screen saying there is
     // something below when there is not.
     setAtTail(true)
-    const el = logRef.current
-    if (el) el.scrollTop = el.scrollHeight
-  }, [])
+    stick()
+  }, [stick])
 
   /**
    * Scroll a row into view, from the outline rail or from the scroll rail.
@@ -484,9 +507,8 @@ export const ChatView = React.memo(function ChatView({
   // you come back. Before paint, or the first frame of a newly drawn log shows
   // its top.
   React.useLayoutEffect(() => {
-    const el = logRef.current
-    if (visible && el && pinned.current) el.scrollTop = el.scrollHeight
-  }, [visible])
+    if (visible) stick()
+  }, [visible, stick])
 
   /**
    * A term handed over by the conversation search, consumed on arrival.
@@ -525,6 +547,10 @@ export const ChatView = React.memo(function ChatView({
         if (e.deltaY < 0 && el.scrollTop > 0 && !innerScrollsUp(e.target, el)) {
           pinned.current = false
           setAtTail(false)
+        } else if (e.deltaY > 0 && el.scrollHeight - el.scrollTop - el.clientHeight < 1) {
+          // Already on the bottom, so there will be no scroll to take the pin back.
+          pinned.current = true
+          setAtTail(true)
         }
         return
       }
@@ -682,9 +708,8 @@ export const ChatView = React.memo(function ChatView({
   if (visible) seen.current = true
   const drawn = seen.current ? rows : NO_ROWS
   React.useLayoutEffect(() => {
-    const el = logRef.current
-    if (el && pinned.current) el.scrollTop = el.scrollHeight
-  }, [lastRowId, rows.length])
+    stick()
+  }, [lastRowId, rows.length, stick])
 
   /**
    * The messages a revert can be aimed at, newest first.
@@ -1289,6 +1314,13 @@ export const ChatView = React.memo(function ChatView({
         setRewind(null)
         return
       }
+      // The side panel is the nearest thing to dismiss, unless you are typing to a
+      // chat that is working, where Esc has to go on meaning "stop".
+      if (agentStack.length > 0 && !(working && document.activeElement === inputRef.current)) {
+        e.preventDefault()
+        setAgentStack([])
+        return
+      }
       const now = Date.now()
       const again = now - escAt.current < DOUBLE_ESC_MS
       // Zeroed on the second press rather than re-stamped, or a third Esc would
@@ -1302,7 +1334,7 @@ export const ChatView = React.memo(function ChatView({
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [visible, interruptChat, session.id, rewind])
+  }, [visible, interruptChat, session.id, rewind, agentStack, working])
 
   const onDraft = (v: string, caret: number): void => {
     setDraft(v)
@@ -1468,6 +1500,33 @@ export const ChatView = React.memo(function ChatView({
         </div>
       )}
 
+      {/* No process, and none on its way: say why, with the one Retry there is.
+          The composer used to read "Connecting…" for good. A container chat's
+          transient reasons are left out because the effect above is already
+          retrying them, and a crash mid-turn because its row in the log has the
+          same button. */}
+      {unreachable && (
+        <div
+          role="alert"
+          style={{
+            flex: 'none',
+            display: 'flex',
+            alignItems: 'center',
+            gap: 12,
+            padding: '8px 20px',
+            background: CHAT.card,
+            borderBottom: `1px solid ${CHAT.borderSoft}`,
+            fontSize: 12.5,
+            color: 'var(--danger)'
+          }}
+        >
+          <span style={{ minWidth: 0, overflowWrap: 'anywhere' }}>{unreachable}</span>
+          <button className="control-button" onClick={() => void openChat(project.id, session.id, true)}>
+            Retry
+          </button>
+        </div>
+      )}
+
       {find && (
         <ChatFindBar
           query={find}
@@ -1505,12 +1564,15 @@ export const ChatView = React.memo(function ChatView({
         </div>
       )}
 
-      {/* The log and the outline rail sit in a row inside the column, so the
-          rail takes width from the log rather than floating over the messages it
-          is an index of. `minHeight: 0` because a flex child's default
+      {/* The conversation and the side panel sit in a row, so the panel takes
+          width rather than floating over the messages it is about. The log and
+          the composer share the conversation's column: with the composer below
+          the row, both centred, and an open panel shifted one and not the
+          other. `minHeight: 0` because a flex child's default
           `min-height: auto` refuses to shrink below its content, which in a
           scroller means the composer gets pushed off the bottom of the window. */}
       <div style={{ flex: 1, display: 'flex', minHeight: 0 }}>
+      <div style={{ flex: 1, display: 'flex', flexDirection: 'column', minWidth: 0 }}>
       {/* The scroller and the jump control, in a box of their own so the control
           is centred over the *log* rather than over the log plus the outline
           rail. It cannot live inside the scroller: an absolutely positioned
@@ -1528,13 +1590,16 @@ export const ChatView = React.memo(function ChatView({
           at a column wider than the window — text cut off at the right edge with
           nothing to scroll, because the overflow is up here where nothing
           scrolls, not inside the log. */}
-      <div className="conversation-body" style={{ flex: 1, display: 'flex', minWidth: 0, minHeight: 0, position: 'relative' }}>
+      <div className="conversation-body" onPointerDownCapture={() => (held.current = true)} style={{ flex: 1, display: 'flex', minWidth: 0, minHeight: 0, position: 'relative' }}>
       <div
         ref={logRef}
         className="vchat-scroll vchat-log"
         onScroll={(e) => {
           const el = e.currentTarget
           const gap = el.scrollHeight - el.scrollTop - el.clientHeight
+          const was = last.current
+          last.current = { top: el.scrollTop, range: el.scrollHeight, height: el.clientHeight }
+          const down = el.scrollTop > was.top + 0.5
           // **Any move up off the bottom drops the pin, however small.** The
           // 40px is only how close you must come back to re-arm it. Read as
           // "within 40px is still pinned", a slow wheel or touchpad scroll spent
@@ -1544,15 +1609,35 @@ export const ChatView = React.memo(function ChatView({
           // scrolling fast enough to clear 40px in one event. `gap >= 1` keeps a
           // clamp from counting: content shrinking under a pinned log lowers
           // `scrollTop` too, but leaves it on the bottom.
-          const up = el.scrollTop < lastTop.current - 0.5 && gap >= 1
-          lastTop.current = el.scrollTop
-          const tail = !up && gap < 40
-          pinned.current = tail
-          // The same 40px, deliberately: the control means "tail-follow is off",
-          // so it has to appear at the instant following stops and not a pixel
-          // either side of it. A second threshold would make it lie for the gap
-          // between them.
-          setAtTail((v) => (v === tail ? v : tail))
+          const up = el.scrollTop < was.top - 0.5 && gap >= 1
+          if (pinned.current) {
+            // **Being far from the bottom is not leaving it.** This event is a
+            // frame late, so it can describe a log that has grown since the
+            // `stick` that caused it; read as "over 40px, so not following", a
+            // long answer or a resize stopped the follow by itself. The same
+            // goes for a move up that came with a change of size (a narrower
+            // column re-wrapping, then growing) and no hand on the log: the
+            // wheel and the keys have already dropped the pin by now.
+            // A time rather than only the sizes, because one resize moves the log
+            // in several events: a clamp, then rows drawn at their real heights,
+            // then the browser's own scroll anchoring.
+            const resized =
+              el.scrollHeight !== was.range ||
+              el.clientHeight !== was.height ||
+              performance.now() - sizedAt.current < RESIZE_SETTLE_MS
+            if (up && (!resized || held.current)) pinned.current = false
+            else if (gap >= 1) stick()
+          } else if (gap < 40 && (down || (gap < 1 && el.scrollTop < was.top - 0.5))) {
+            pinned.current = true
+          }
+          setAtTail(pinned.current)
+        }}
+        // The keys that scroll a focused log up, for the reason the wheel does it.
+        onKeyDown={(e) => {
+          if (e.target !== e.currentTarget || !['PageUp', 'Home', 'ArrowUp'].includes(e.key)) return
+          if (e.currentTarget.scrollTop <= 0) return
+          pinned.current = false
+          setAtTail(false)
         }}
         // Ctrl+C and the menu's Copy answer with the *markdown*, not the text
         // the log rendered — see `selectionMarkdown`. Returning null there
@@ -1811,30 +1896,6 @@ export const ChatView = React.memo(function ChatView({
         </div>
       )}
       </div>
-        {agentStack.length > 0 && chat ? (
-          <AgentPanel
-            peek={peekChat}
-            sessionId={session.id}
-            path={agentStack}
-            entries={entries}
-            subagents={chat.subagents}
-            handlers={handlers}
-            zoom={zoom}
-            onPath={setAgentStack}
-            onJump={jumpToRow}
-          />
-        ) : outline && !outputOpen && (
-          <Outline
-            turns={outlineTurns}
-            clocks={turnClocks}
-            agents={turnAgents}
-            activeId={activeHit}
-            zoom={zoom}
-            onPick={jumpToRow}
-            onClose={() => setOutline(false)}
-          />
-        )}
-      </div>
 
       {/* The composer region floats over the end of the log rather than sitting
           below it: the gradient is what makes the last row fade out under the box
@@ -2006,7 +2067,7 @@ export const ChatView = React.memo(function ChatView({
                     void addFiles(items)
                   }
                 }}
-                placeholder={placeholderFor(chat?.open ?? false, !!blocking, working, busySend)}
+                placeholder={unreachable ? 'Not connected' : placeholderFor(chat?.open ?? false, !!blocking, working, busySend)}
                 // Chromium's spellchecker has nothing useful to say about what is
                 // typed here — a prompt is paths, flags, identifiers, model ids and
                 // code — so it underlined most of every message, and a red squiggle
@@ -2096,6 +2157,31 @@ export const ChatView = React.memo(function ChatView({
           </div>
         </div>
       </div>
+      </div>
+        {agentStack.length > 0 && chat ? (
+          <AgentPanel
+            peek={peekChat}
+            sessionId={session.id}
+            path={agentStack}
+            entries={entries}
+            subagents={chat.subagents}
+            handlers={handlers}
+            zoom={zoom}
+            onPath={setAgentStack}
+            onJump={jumpToRow}
+          />
+        ) : outline && !outputOpen && (
+          <Outline
+            turns={outlineTurns}
+            clocks={turnClocks}
+            agents={turnAgents}
+            activeId={activeHit}
+            zoom={zoom}
+            onPick={jumpToRow}
+            onClose={() => setOutline(false)}
+          />
+        )}
+      </div>
 
       {/* The revert picker. Still a *dialog* at the view root, and the contrast
           with the question card above is the point: this one is a detour you
@@ -2124,6 +2210,8 @@ export const ChatView = React.memo(function ChatView({
 function tok(n: number): string {
   if (n < 1000) return String(n)
   const k = n / 1000
+  // 1M, never "1000k": from where rounding would write that.
+  if (k >= 999.5) return `${Math.round(k / 100) / 10}M`
   return k < 100 ? `${Math.round(k * 10) / 10}k` : `${Math.round(k)}k`
 }
 
@@ -2146,6 +2234,24 @@ function isWorking(entries: ChatEntry[]): boolean {
     if (e.kind === 'turn') return e.durationMs === undefined
   }
   return false
+}
+
+/** Why a chat has no process, or null while that is still being sorted out. */
+function describeUnreachable(reason: string | undefined, detail: string | undefined, host: boolean): string | null {
+  switch (reason) {
+    case 'folder-missing':
+      return `Project folder not found: ${detail ?? ''}. Restore it, or change it in Project settings.`
+    case 'claude-missing':
+      return `Claude Code for Windows was not found. ${detail ?? ''}`
+    case 'docker-missing':
+      return 'Docker was not found. Start Docker or Rancher Desktop.'
+    case 'exited':
+      return 'Claude Code stopped running.'
+    case 'spawn-failed':
+      return host ? 'Claude Code could not be started.' : null
+    default:
+      return null
+  }
 }
 
 /**
@@ -2542,7 +2648,9 @@ function AgentStrip({
             <ModelTag model={a.model} against={chatModel} dot />
             <span style={{ ...bandText, color: a.running ? CHAT.text : CHAT.dim3 }}>{a.description}</span>
             {a.running && <span style={bandText}>↳ {p.latest ?? 'starting…'}</span>}
-            <AgentStatus entry={a} liveTools={p.tools} />
+            <span style={bandStatus}>
+              <AgentStatus entry={a} liveTools={p.tools} />
+            </span>
             <BandHideButton
               title={a.running ? 'Hide from this band; it keeps running' : 'Hide from this band'}
               onHide={() => onHide(a.toolUseId)}
@@ -2603,7 +2711,9 @@ function ShellStrip({
             $
           </span>
           <span style={{ ...bandText, color: x.running ? CHAT.text : CHAT.dim3 }}>{x.description}</span>
-          <ShellStatus entry={x} />
+          <span style={bandStatus}>
+            <ShellStatus entry={x} />
+          </span>
           <BandHideButton
             title={x.running ? 'Hide from this band; it keeps running' : 'Hide from this band'}
             onHide={() => onHide(x.toolUseId)}
@@ -2653,7 +2763,7 @@ function OpenQuestionsBand({
           <span aria-hidden style={{ color: CHAT.hold, flex: 'none', fontWeight: 700 }}>
             ?
           </span>
-          <span style={{ ...bandText, color: CHAT.text }}>{q.text}</span>
+          <span style={{ ...bandText, ...questionText }}>{q.text}</span>
           {!q.rowId && <span style={{ flex: 'none', color: CHAT.dim3 }}>question card</span>}
           <span style={{ flex: 'none', color: CHAT.dim4 }}>{clockOf(q.at)}</span>
           {/* Only for an `ask_user` question: a card is blocking the turn, and
@@ -2828,6 +2938,18 @@ const bandLine: React.CSSProperties = {
   cursor: 'pointer'
 }
 
+/** A band line's outcome. It gives way last, so in a pane squeezed by the side
+ *  panel the figures are cut and the ✕ after them stays inside the band. */
+const bandStatus: React.CSSProperties = {
+  display: 'flex',
+  alignItems: 'center',
+  gap: 8,
+  flex: '0 1 auto',
+  minWidth: 0,
+  overflow: 'hidden',
+  whiteSpace: 'nowrap'
+}
+
 /** A band column that gives way first: shares what is left, then ellipsises. */
 const bandText: React.CSSProperties = {
   flex: '1 1 0',
@@ -2835,6 +2957,16 @@ const bandText: React.CSSProperties = {
   overflow: 'hidden',
   textOverflow: 'ellipsis',
   whiteSpace: 'nowrap'
+}
+
+/** Up to three lines, because a question cut short cannot be answered from here. */
+const questionText: React.CSSProperties = {
+  color: CHAT.text,
+  whiteSpace: 'normal',
+  overflowWrap: 'anywhere',
+  display: '-webkit-box',
+  WebkitBoxOrient: 'vertical',
+  WebkitLineClamp: 3
 }
 
 /**
@@ -2914,6 +3046,7 @@ function AgentPanel({
   const bodyRef = React.useRef<HTMLDivElement>(null)
   const contentRef = React.useRef<HTMLDivElement>(null)
   const pinned = React.useRef(false)
+  const lastTop = React.useRef(0)
 
   // Through a ref, with primitives in the dependency list: `handlers` is rebuilt
   // whenever *any* sub-log changes, so depending on it would turn every frame of
@@ -3113,7 +3246,12 @@ function AgentPanel({
         className="vchat-scroll"
         onScroll={(e) => {
           const el = e.currentTarget
-          pinned.current = el.scrollHeight - el.scrollTop - el.clientHeight < 40
+          const gap = el.scrollHeight - el.scrollTop - el.clientHeight
+          // Only a move up lets go, as in the log: the event comes a frame late,
+          // when the panel may have grown past 40px by itself.
+          if (el.scrollTop < lastTop.current - 0.5 && gap >= 1) pinned.current = false
+          else if (gap < 40) pinned.current = true
+          lastTop.current = el.scrollTop
         }}
         style={{ flex: 1, minHeight: 0, overflowY: 'auto' }}
       >
@@ -3797,6 +3935,7 @@ function QuestionCard({
   return (
     <div
       ref={panelRef}
+      data-question=""
       tabIndex={-1}
       // Enter answers, from anywhere in the card including the two text fields —
       // one handler rather than one per input, which is also what keeps "the
@@ -4408,7 +4547,8 @@ function Marker({ multi, on }: { multi: boolean; on: boolean }): React.ReactElem
         display: 'flex',
         alignItems: 'center',
         justifyContent: 'center',
-        borderRadius: multi ? CHAT.radius : '50%',
+        // Not a radius token: at 16px those round a box into a second radio.
+        borderRadius: multi ? 4 : '50%',
         border: `1.5px solid ${on ? CHAT.hold : CHAT.dim4}`,
         // Filled for a tick, hollow for a dot: a filled circle with a dot in it
         // is unreadable at 16px, and a hollow box with a tick floating in it is
@@ -4551,8 +4691,11 @@ function ChipStrip({
           ) : (
             <span style={{ flex: 'none' }}>{c.ok ? '≡' : '⚠'}</span>
           )}
-          <span style={{ color: CHAT.text }}>{c.ok ? c.attachment.name : c.name}</span>
-          <span style={{ flex: 1, minWidth: 0, opacity: 0.8, overflow: 'hidden', textOverflow: 'ellipsis' }}>
+          <span style={{ color: CHAT.text, minWidth: 0, overflowWrap: 'anywhere' }}>{c.ok ? c.attachment.name : c.name}</span>
+          <span
+            title={c.ok ? c.detail : c.reason}
+            style={{ flex: 1, minWidth: 0, opacity: 0.8, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
+          >
             {c.ok ? c.detail : c.reason}
           </span>
           <button

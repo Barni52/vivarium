@@ -1,8 +1,8 @@
 import { app, ipcMain, dialog, BrowserWindow, clipboard, shell, nativeImage } from 'electron'
 import { randomUUID } from 'node:crypto'
-import { watch, type FSWatcher } from 'node:fs'
+import { existsSync, watch, type FSWatcher } from 'node:fs'
 import { open, readdir, readFile, mkdir, stat } from 'node:fs/promises'
-import { join, resolve, sep, extname, isAbsolute, dirname } from 'node:path'
+import { basename, join, resolve, sep, extname, isAbsolute, dirname } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { CH } from '@shared/ipc'
 import type {
@@ -40,11 +40,18 @@ import type {
   VolumeRemoveResult,
   VolumeReport
 } from '@shared/types'
-import { DEFAULT_EFFORT } from '@shared/models'
-import { readWorkflows, type WorkflowChange } from '@shared/workflows'
+import { DEFAULT_CHAT_MODEL, DEFAULT_EFFORT } from '@shared/models'
+import { pruneWorkflows, readWorkflows, type WorkflowChange } from '@shared/workflows'
 import { canMoveSession, isDiffBase, isHostProject, projectHolds } from '@shared/projects'
 import { ConfigStore } from './config'
-import { DockerService, SNIPPET_AFTER, SNIPPET_BEFORE, snippetOf } from './docker'
+import {
+  DockerService,
+  SNIPPET_AFTER,
+  SNIPPET_BEFORE,
+  dockerFailure,
+  snippetOf,
+  type LineSink
+} from './docker'
 import { BridgeWatcher, bridgeDir, ensureHostBridgeFiles, removeBridge } from './bridge'
 import { ChatService } from './chat'
 import { McpAttachments } from './mcpServers'
@@ -52,7 +59,7 @@ import { OrchestrationServer, type NewChatOptions } from './orchestration'
 import { diffRefs, gitBranch, resolveDiffBase, writeBranchDiff } from './git'
 import { PtyManager } from './pty'
 import { pasteImage, pruneClips, removeClips } from './clipboard'
-import { deleteHostTranscripts, resolveClaude, searchHostTranscripts } from './host'
+import { deleteHostTranscripts, folderMissing, resolveClaude, searchHostTranscripts } from './host'
 import { SessionLeases, instanceSlot, otherInstancesRunning } from './instance'
 import { UsageService } from './usage'
 import { ClaudeService } from './claude'
@@ -63,28 +70,6 @@ import { ClaudeService } from './claude'
  * that the new `--resume` starts from a file nothing is still appending to.
  */
 const HANDOVER_MS = 300
-
-/**
- * What a new chat is spawned on, until someone picks something else.
- *
- * Hardcoded, and deliberately not a project setting: this is a single-user tool
- * whose answer to "which model" is the same in every project, and a per-project
- * default would be a persisted `Config` field, a control in Project settings and
- * a second place a session's model can come from — all to express one line.
- *
- * The **pinned id, not the `opus` alias**: an alias moves with each release, and
- * a default that silently becomes the next generation is not a default anybody
- * chose. `Session.model` holds what `--model` is given at the next spawn (see
- * DockerService.execArgs), so this is that spelling and not a display name.
- * Changing a session's model in the picker overwrites it and nothing here
- * reaches back in — this seeds, it does not enforce.
- *
- * Opus 5.5 needs Claude Code 2.1.280 or later; an older CLI lists it only as a
- * disabled placeholder. A new container is brought up to the published CLI at
- * creation (DockerService.freshenClaude), so a new chat in a new project gets
- * it; an older container needs the Claude Code dialog's update first.
- */
-const DEFAULT_CHAT_MODEL = 'claude-opus-5-5'
 
 /**
  * `store` is passed in rather than made here: main/index.ts reads the saved
@@ -133,15 +118,19 @@ export function registerIpc(win: BrowserWindow, store: ConfigStore): void {
       // intercepted: the outgoing id is retired onto the session rather than
       // deleted, so an accidental /clear stays recoverable through Claude's own
       // --resume picker, and the delete cascade later takes the whole chain.
-      void store.mutate((cfg) => {
-        for (const p of cfg.projects) {
-          const s = p.sessions.find((x) => x.id === sessionId)
-          if (!s) continue
-          s.previousClaudeSessionIds = [...(s.previousClaudeSessionIds ?? []), previous]
-          s.claudeSessionId = next
-        }
-        return cfg
-      })
+      void store
+        .mutate((cfg) => {
+          for (const p of cfg.projects) {
+            const s = p.sessions.find((x) => x.id === sessionId)
+            if (!s) continue
+            s.previousClaudeSessionIds = [...(s.previousClaudeSessionIds ?? []), previous]
+            s.claudeSessionId = next
+          }
+          return cfg
+        })
+        // The conversation search compares ids before it opens a result, and
+        // against the old one it refused this chat for good.
+        .then((cfg) => emit(CH.configPushed, cfg))
     },
     (sessionId, ranges) => {
       // The transcript stretches a revert abandoned. Claude Code leaves them in
@@ -464,13 +453,15 @@ export function registerIpc(win: BrowserWindow, store: ConfigStore): void {
     return cfg
   })
 
+  ipcMain.handle(CH.missingPaths, (_e, paths: string[]): string[] => paths.filter((p) => !existsSync(p)))
+
   ipcMain.handle(CH.createProject, async (_e, input: NewProjectInput): Promise<Config> => {
     const id = randomUUID()
     const host = input.kind === 'host'
     const cfg = await store.mutate((cfg) => {
       cfg.projects.push({
         id,
-        name: input.name.trim() || 'untitled-project',
+        name: input.name.trim() || basename(input.basePath) || 'untitled-project',
         // Written only when it is not the default, so a container project is
         // stored exactly as it was before host projects existed.
         ...(host ? { kind: 'host' as const } : {}),
@@ -575,6 +566,7 @@ export function registerIpc(win: BrowserWindow, store: ConfigStore): void {
     }
     const cfg = await store.mutate((cfg) => {
       cfg.projects = cfg.projects.filter((p) => p.id !== id)
+      pruneWorkflows(cfg)
       // Enqueued inside the mutate that removes the project, so this cannot race
       // the `docker rm -f` above: a config write and a container removal are
       // different things entirely.
@@ -621,12 +613,13 @@ export function registerIpc(win: BrowserWindow, store: ConfigStore): void {
           name,
           type,
           claudeSessionId,
-          // A new chat starts on a model of this app's choosing rather than the
-          // CLI's. Chat only: nothing reads `Session.model` for a terminal
+          // A new chat starts on the model picked for new chats rather than the
+          // CLI's own. Read from the file here, so the UI, a workflow's lead and
+          // an agent's `create_chat` cannot differ. Chat only: nothing reads `Session.model` for a terminal
           // agent — that one is `--model`-less on purpose and
           // takes its model from the CLI's own config and its own `/model` —
           // so writing one there would be a stored preference with no effect.
-          model: type === 'chat' ? (model ?? DEFAULT_CHAT_MODEL) : undefined,
+          model: type === 'chat' ? (model ?? cfg.defaultChatModel ?? DEFAULT_CHAT_MODEL) : undefined,
           // Written out rather than left to the fallback, on the same terms as
           // the model above: this seeds, and the picker overwrites it. A chat
           // that predates the setting has nothing here and is launched at the
@@ -760,6 +753,7 @@ export function registerIpc(win: BrowserWindow, store: ConfigStore): void {
         p.sessions = p.sessions.filter((s) => !ids.has(s.id))
         p.folders = p.folders?.filter((f) => f.id !== folderId)
       }
+      pruneWorkflows(cfg)
       owe(cfg, project, owed)
       return cfg
     })
@@ -820,6 +814,7 @@ export function registerIpc(win: BrowserWindow, store: ConfigStore): void {
     const cfg = await store.mutate((cfg) => {
       const p = cfg.projects.find((x) => x.id === projectId)
       if (p) p.sessions = p.sessions.filter((s) => s.id !== sessionId)
+      pruneWorkflows(cfg)
       owe(cfg, project, owed)
       return cfg
     })
@@ -849,6 +844,16 @@ export function registerIpc(win: BrowserWindow, store: ConfigStore): void {
   ipcMain.handle(CH.setChatBusySend, async (_e, mode: ChatSendMode): Promise<void> => {
     await store.mutate((cfg) => {
       cfg.chatBusySend = mode === 'interject' ? 'interject' : 'queue'
+      return cfg
+    })
+  })
+
+  ipcMain.handle(CH.setDefaultChatModel, (_e, model: string): Promise<Config> => {
+    const picked = String(model).trim()
+    // It ends up as an argument after `--model`, where a leading dash is an option.
+    if (!picked || picked.startsWith('-')) return Promise.resolve(store.get())
+    return store.mutate((cfg) => {
+      cfg.defaultChatModel = picked
       return cfg
     })
   })
@@ -1041,6 +1046,23 @@ export function registerIpc(win: BrowserWindow, store: ConfigStore): void {
   const sinkFor = (projectId: string) => (data: string): void =>
     emit(CH.containerOutput, { projectId, data })
 
+  /**
+   * Run a start, and throw what docker said if it fails. The output goes to the
+   * project's open terminals, and a project whose container is down usually has
+   * none, so a bare `false` was a button that did nothing.
+   */
+  async function lifecycle(p: Project, run: (sink: LineSink) => Promise<boolean>): Promise<boolean> {
+    const forward = sinkFor(p.id)
+    let tail = ''
+    const ok = await run((data) => {
+      tail = (tail + data).slice(-4000)
+      forward(data)
+    })
+    emit(CH.containerStateChanged, { projectId: p.id, running: ok })
+    if (!ok) throw new Error(dockerFailure(tail))
+    return ok
+  }
+
   // The four lifecycle handlers below refuse a host project outright. The UI
   // never offers them one, but `docker.start` on a host project would build an
   // image and create a container for it, and the id arrives over IPC.
@@ -1052,11 +1074,11 @@ export function registerIpc(win: BrowserWindow, store: ConfigStore): void {
   ipcMain.handle(CH.startContainer, async (_e, projectId: string): Promise<boolean> => {
     const p = containerProject(projectId)
     if (!p) return false
-    const ok = await docker.start(p, sinkFor(projectId))
-    emit(CH.containerStateChanged, { projectId, running: ok })
     // The second of the two moments Docker is proven up (see the debt list).
-    if (ok) void drainTranscriptDeletes()
-    return ok
+    return lifecycle(p, (sink) => docker.start(p, sink)).then((ok) => {
+      void drainTranscriptDeletes()
+      return ok
+    })
   })
 
   ipcMain.handle(CH.stopContainer, async (_e, projectId: string): Promise<boolean> => {
@@ -1070,17 +1092,13 @@ export function registerIpc(win: BrowserWindow, store: ConfigStore): void {
   ipcMain.handle(CH.restartContainer, async (_e, projectId: string): Promise<boolean> => {
     const p = containerProject(projectId)
     if (!p) return false
-    const ok = await docker.restart(p, sinkFor(projectId))
-    emit(CH.containerStateChanged, { projectId, running: ok })
-    return ok
+    return lifecycle(p, (sink) => docker.restart(p, sink))
   })
 
   ipcMain.handle(CH.recreateContainer, async (_e, projectId: string): Promise<boolean> => {
     const p = containerProject(projectId)
     if (!p) return false
-    const ok = await docker.recreate(p, sinkFor(projectId))
-    emit(CH.containerStateChanged, { projectId, running: ok })
-    return ok
+    return lifecycle(p, (sink) => docker.recreate(p, sink))
   })
 
   // ---- shared output folder ---------------------------------------------
@@ -1397,6 +1415,9 @@ export function registerIpc(win: BrowserWindow, store: ConfigStore): void {
       // the gate: a host shell anywhere, and everything in a host project.
       if (s.type === 'host-shell' || isHostProject(p)) {
         if (!projectHolds(p, s.type)) return { ok: false, reason: 'not-found' }
+        if (folderMissing(p.basePath)) {
+          return { ok: false, reason: 'folder-missing', message: p.basePath }
+        }
         // Asked here as well as in the spawn so a missing install gets a
         // sentence rather than "failed to open session".
         if (s.type === 'agent' && !(await resolveClaude())) {
@@ -1417,7 +1438,7 @@ export function registerIpc(win: BrowserWindow, store: ConfigStore): void {
         // explicit action via the project power control. If the container isn't
         // running, tell the renderer to show the "start the container"
         // placeholder instead of spawning (which would auto-start it).
-        if (!(await docker.isRunning(p))) {
+        if (!(await docker.isReady(p))) {
           return { ok: false, reason: 'container-stopped' }
         }
         // Re-check: this open may have waited behind others at the gate, and a
@@ -1689,7 +1710,7 @@ export function registerIpc(win: BrowserWindow, store: ConfigStore): void {
    */
   ipcMain.handle(
     CH.searchTranscripts,
-    async (_e, query: string, hostOnly = false): Promise<TranscriptSearchResult> => {
+    async (_e, query: string, hostOnly = false, matchCase = false): Promise<TranscriptSearchResult> => {
       const term = typeof query === 'string' ? query.trim() : ''
       if (!term) return { ok: true, hits: [] }
       // A host project's conversations — its chats' and its agents' — are on
@@ -1707,8 +1728,8 @@ export function registerIpc(win: BrowserWindow, store: ConfigStore): void {
       const [r, h] = await Promise.all([
         hostOnly
           ? { ok: true, counts: new Map<string, number>(), snippets: new Map<string, string>(), error: undefined }
-          : docker.searchTranscripts(term),
-        searchHostTranscripts(hostOwned, term, SNIPPET_BEFORE, SNIPPET_AFTER)
+          : docker.searchTranscripts(term, matchCase),
+        searchHostTranscripts(hostOwned, term, matchCase, SNIPPET_BEFORE, SNIPPET_AFTER)
       ])
       // Zero local hits is useful too. Mark partial coverage even when local
       // hits exist, so silence from a stopped daemon never looks conclusive.
@@ -1716,7 +1737,7 @@ export function registerIpc(win: BrowserWindow, store: ConfigStore): void {
       for (const [uuid, n] of h.counts) {
         r.counts.set(uuid, n)
         const fragment = h.fragments.get(uuid)
-        const snippet = fragment ? snippetOf(fragment, term) : null
+        const snippet = fragment ? snippetOf(fragment, term, matchCase) : null
         if (snippet) r.snippets.set(uuid, snippet)
       }
 

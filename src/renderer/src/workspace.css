@@ -7,7 +7,7 @@
   background: var(--panel);
   border-right: 1px solid var(--border);
   min-height: 0;
-  max-width: calc(100vw - 340px);
+  max-width: calc(100vw - 48px);
 }
 .subtle,
 .primary-action,
@@ -51,11 +51,6 @@
   overflow: auto;
   overflow-x: hidden;
   padding: 0 8px 8px;
-}
-@container (max-width:285px) {
-  .sidebar-model {
-    display: none;
-  }
 }
 .project-list > div + div {
   margin-top: 7px;
@@ -879,6 +874,32 @@
 .model-line[aria-pressed='true'] {
   color: var(--fg);
   background: var(--tint);
+}
+/* Pinned: the model list is long enough to push it below the fold. The negative
+   margins cover the flyout's own padding, or rows would show around it. */
+.starting-model {
+  position: sticky;
+  bottom: 0;
+  background: var(--panel);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin: 12px -10px -10px;
+  padding: 10px 17px;
+  border-top: 1px solid var(--border);
+  color: var(--muted);
+  font-size: 12px;
+}
+.starting-model select {
+  min-width: 0;
+  height: 28px;
+  padding: 0 6px;
+  background: var(--card);
+  color: var(--fg);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  font: 500 12px var(--ui);
 }
 .limit-row {
   padding: 9px 7px 12px;

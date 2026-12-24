@@ -53,6 +53,8 @@ const api = {
   loadConfig: (): Promise<Config> => ipcRenderer.invoke(CH.loadConfig),
   changeWorkflow: (change: WorkflowChange): Promise<{ config: Config; lead?: string }> =>
     ipcRenderer.invoke(CH.changeWorkflow, change),
+  /** Which of these host folders do not exist, for the forms that take one. */
+  missingPaths: (paths: string[]): Promise<string[]> => ipcRenderer.invoke(CH.missingPaths, paths),
   createProject: (input: NewProjectInput): Promise<Config> =>
     ipcRenderer.invoke(CH.createProject, input),
   updateProject: (input: UpdateProjectInput): Promise<Config> =>
@@ -72,6 +74,9 @@ const api = {
   setChatZoom: (value: number): Promise<void> => ipcRenderer.invoke(CH.setChatZoom, value),
   /** What Enter does while a chat's turn runs — one setting for every chat session. */
   setChatBusySend: (mode: ChatSendMode): Promise<void> => ipcRenderer.invoke(CH.setChatBusySend, mode),
+  /** The model new chats start on. Chats that exist keep theirs. */
+  setDefaultChatModel: (model: string): Promise<Config> =>
+    ipcRenderer.invoke(CH.setDefaultChatModel, model),
   reorderProjects: (orderedIds: string[]): Promise<Config> =>
     ipcRenderer.invoke(CH.reorderProjects, orderedIds),
   // folderId null = loose in the project
@@ -239,8 +244,8 @@ const api = {
   // Grep every conversation on the shared creds volume. App-wide rather than
   // per-session: it answers with no chat open and reaches conversations whose
   // session has been deleted.
-  searchTranscripts: (query: string, hostOnly = false): Promise<TranscriptSearchResult> =>
-    ipcRenderer.invoke(CH.searchTranscripts, query, hostOnly),
+  searchTranscripts: (query: string, hostOnly = false, matchCase = false): Promise<TranscriptSearchResult> =>
+    ipcRenderer.invoke(CH.searchTranscripts, query, hostOnly, matchCase),
   /** Re-scan what `/` can expand; the fresh list arrives as a `meta` event. */
   chatRefreshCommands: (sessionId: string): void =>
     ipcRenderer.send(CH.chatRefreshCommands, sessionId),

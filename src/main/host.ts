@@ -1,10 +1,11 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { createReadStream } from 'node:fs'
+import { createReadStream, existsSync } from 'node:fs'
 import { access, mkdir, open, readFile, readdir, rm } from 'node:fs/promises'
 import { homedir, tmpdir } from 'node:os'
 import { delimiter, join } from 'node:path'
 import type { ChatShellOutput } from '@shared/types'
+import { foldCase } from './docker'
 import { isTaskOutputPath, takeLastLines } from './taskOutput'
 
 // A host project's agents and chats: the Windows Claude Code, run straight in
@@ -17,6 +18,15 @@ import { isTaskOutputPath, takeLastLines } from './taskOutput'
 
 /** How to start the host `claude`: an executable, or a batch shim run by cmd. */
 export type ClaudeLaunch = { kind: 'exe' | 'cmd'; path: string }
+
+/**
+ * A project folder that has been moved or deleted. Windows refuses to start a
+ * process in one, and says so only as a process that never was. No folder at
+ * all is allowed: that runs in the app's own directory.
+ */
+export function folderMissing(basePath: string): boolean {
+  return !!basePath && !existsSync(basePath)
+}
 
 /**
  * Find `claude` the way typing it into a terminal would, minus the shell.
@@ -314,7 +324,8 @@ export async function deleteHostTranscripts(uuids: string[]): Promise<boolean> {
  * sessions own (current and retired ids) and this reads those — plus each one's
  * subagent logs, folded into the conversation as the container side folds them.
  *
- * `grep -c` semantics: a count of *matching lines*, case-sensitive and literal.
+ * `grep -c` semantics: a count of *matching lines*, literal, and in either case
+ * unless `matchCase`.
  * `fragments` carries the `before`/`after` window around the first match in
  * each conversation's densest file, for `snippetOf` to make readable — the same
  * window the container's `grep -o` cuts.
@@ -322,6 +333,7 @@ export async function deleteHostTranscripts(uuids: string[]): Promise<boolean> {
 export async function searchHostTranscripts(
   uuids: string[],
   query: string,
+  matchCase: boolean,
   before: number,
   after: number
 ): Promise<{ counts: Map<string, number>; fragments: Map<string, string> }> {
@@ -343,7 +355,7 @@ export async function searchHostTranscripts(
     let densest = 0
     for (const file of files) {
       try {
-        const { count, fragment } = await scanTranscript(file, query, before, after)
+        const { count, fragment } = await scanTranscript(file, query, matchCase, before, after)
         total += count
         if (count > densest && fragment !== null) {
           densest = count
@@ -365,6 +377,7 @@ export async function searchHostTranscripts(
 async function scanTranscript(
   file: string,
   query: string,
+  matchCase: boolean,
   before: number,
   after: number
 ): Promise<{ count: number; fragment: string | null }> {
@@ -372,8 +385,11 @@ async function scanTranscript(
   let fragment: string | null = null
   let tail = ''
   let counted = false
+  const wanted = matchCase ? query : foldCase(query)
   const scan = (chunk: string, eof: boolean): void => {
     const text = tail + chunk
+    // Same offsets as `text`, which is what the snippet is cut from.
+    const searched = matchCase ? text : foldCase(text)
     tail = ''
     let start = 0
     if (counted) {
@@ -384,7 +400,7 @@ async function scanTranscript(
     }
     // Jump from hit to hit. No split array or substring for non-matching lines.
     while (start < text.length) {
-      const at = text.indexOf(query, start)
+      const at = searched.indexOf(wanted, start)
       if (at < 0) {
         if (!eof) tail = text.slice(Math.max(start, text.length - query.length + 1 - before))
         break

@@ -3,7 +3,7 @@ import type { TranscriptHit } from '@shared/types'
 import { useStore } from '../../state/store'
 import { Overlay, Panel, FooterButton } from '../ui'
 import { ChatBubble, Search } from '../Icons'
-import { MONO } from '../../theme'
+import { ACCENT, MONO } from '../../theme'
 
 // "Which conversation was that in."
 //
@@ -29,8 +29,15 @@ import { MONO } from '../../theme'
 // the session's *current*, unrelated conversation and arm a find term that cannot
 // match a line of it. The snippet is what such a row has to give, and it gives it.
 
+/** `text` cut at every match: the odd pieces are the matches, as written there. */
+function matches(text: string, term: string, matchCase: boolean): string[] {
+  if (!term) return [text]
+  return text.split(new RegExp(`(${term.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')})`, matchCase ? '' : 'i'))
+}
+
 function Row({ hit, term }: { hit: TranscriptHit; term: string }): React.ReactElement {
   const openTranscriptHit = useStore((s) => s.openTranscriptHit)
+  const matchCase = useStore((s) => s.transcriptMatchCase)
   const [hover, setHover] = React.useState(false)
   // What `openTranscriptHit` will actually act on — it refuses the same two,
   // so a row can never promise a jump the store then declines to make.
@@ -69,7 +76,7 @@ function Row({ hit, term }: { hit: TranscriptHit; term: string }): React.ReactEl
         opacity: openable ? 1 : 0.66
       }}
     >
-      <span style={{ display: 'flex', flex: 'none', color: openable ? 'var(--accent2)' : 'var(--dim)' }}>
+      <span style={{ display: 'flex', flex: 'none', color: openable ? ACCENT.chat : 'var(--dim)' }}>
         <ChatBubble size={14} />
       </span>
       <div style={{ minWidth: 0, flex: 1 }}>
@@ -118,12 +125,15 @@ function Row({ hit, term }: { hit: TranscriptHit; term: string }): React.ReactEl
               whiteSpace: 'nowrap'
             }}
           >
-            {hit.snippet.split(term).map((part, i) => (
-              <React.Fragment key={i}>
-                {i > 0 && <mark style={{ background: 'var(--accent)', color: 'var(--accent-fg)' }}>{term}</mark>}
-                {part}
-              </React.Fragment>
-            ))}
+            {matches(hit.snippet, term, matchCase).map((part, i) =>
+              i % 2 ? (
+                <mark key={i} style={{ background: 'var(--accent)', color: 'var(--accent-fg)' }}>
+                  {part}
+                </mark>
+              ) : (
+                part
+              )
+            )}
           </div>
         )}
       </div>
@@ -148,6 +158,7 @@ function Row({ hit, term }: { hit: TranscriptHit; term: string }): React.ReactEl
 export function TranscriptSearch(): React.ReactElement {
   const query = useStore((s) => s.transcriptQuery)
   const hostOnly = useStore((s) => s.transcriptHostOnly)
+  const matchCase = useStore((s) => s.transcriptMatchCase)
   const partial = useStore((s) => s.transcriptPartial)
   const [currentOnly, setCurrentOnly] = React.useState(false)
   const hits = useStore((s) => s.transcriptHits)
@@ -199,7 +210,7 @@ export function TranscriptSearch(): React.ReactElement {
           </div>
 
           <div style={{ fontSize: 12, color: 'var(--muted)', lineHeight: 1.55 }}>
-            Match exact text, including case, across Vivarium host sessions
+            Match exact text across Vivarium host sessions
             {hostOnly ? '' : ' and the shared Docker volume'}. Includes cleared conversations and subagents.
           </div>
 
@@ -236,15 +247,19 @@ export function TranscriptSearch(): React.ReactElement {
 
           <div style={{ display: 'flex', alignItems: 'center', gap: 14, flexWrap: 'wrap', fontSize: 12, color: 'var(--muted)' }}>
             <label>
-              <input type="checkbox" checked={hostOnly} onChange={(e) => setQuery(query, e.target.checked)} />
+              <input type="checkbox" checked={hostOnly} onChange={(e) => setQuery(query, { hostOnly: e.target.checked })} />
               Host only
+            </label>
+            <label>
+              <input type="checkbox" checked={matchCase} onChange={(e) => setQuery(query, { matchCase: e.target.checked })} />
+              Match case
             </label>
             <label>
               <input type="checkbox" checked={currentOnly} onChange={(e) => setCurrentOnly(e.target.checked)} />
               Current only
             </label>
             {hits && <span role="status" style={{ marginLeft: 'auto' }}>
-              {inVivarium.length + foreign.length} of {hits.length} conversations
+              {inVivarium.length + foreign.length} of {hits.length} {hits.length === 1 ? 'conversation' : 'conversations'}
             </span>}
           </div>
           {partial && (

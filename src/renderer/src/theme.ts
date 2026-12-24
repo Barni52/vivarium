@@ -52,9 +52,9 @@ const MIDNIGHT = {
   /** primary text */
   fg: '#d7dae3',
   /** secondary labels */
-  muted: '#7c8497',
+  muted: '#9099ad',
   /** timestamps, paths, hints */
-  dim: '#5b6376',
+  dim: '#7a8399',
   /**
    * A find-in-chat match.
    *
@@ -951,22 +951,12 @@ export const CHAT_TEXT = {
 }
 
 /**
- * The chat's left and right margin — the *only* thing between the log and the
- * window edge.
+ * The chat's side margin, inside the centred measure the log and the composer
+ * share (`.reading-column` / `.writing-column` in studio.css) and all there is of
+ * it once the window is narrower than that.
  *
- * There used to be an 880px reading measure here and the column was centred in
- * it. The argument for it (a paragraph that runs to a 2560px edge is scanned,
- * not read) is a real one, and it lost to what it actually looked like: on a
- * maximised window the conversation was a narrow ribbon with a wide band of dead
- * background down each side, and the band on the left read as wider still
- * because the gutter was inside the column and the prose started another 100px
- * in. The window is the measure now — the user picks it by sizing the window,
- * which is the control they already have and the one they were reaching for. The
- * gutter column went the same way and for the same reason (see `ChatLog`): its
- * `CHAT_GUTTER` of 84 was the last horizontal number in the log that the content
- * did not get to use, so `CHAT_EDGE` is now the whole of the left margin, on
- * every line of every message rather than only on the ones a role word did not
- * happen to sit beside.
+ * No gutter beside it: a role column inside the measure pushed the prose another
+ * 100px in and made the left side read as emptier than the right (see `ChatLog`).
  */
 export const CHAT_EDGE = 14
 

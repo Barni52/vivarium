@@ -604,7 +604,8 @@ function Paragraph({ lines, ctx }: { lines: string[]; ctx: Ctx }): React.ReactEl
   lines.forEach((raw, n) => {
     const hard = /( {2,}|\\)$/.test(raw)
     const text = raw.replace(/( {2,}|\\)$/, '').trim()
-    nodes.push(...inlineNodes(broke ? text : ` ${text}`))
+    // Each line numbers its own nodes from 0, so they are keyed by line as well.
+    nodes.push(<React.Fragment key={n}>{inlineNodes(broke ? text : ` ${text}`)}</React.Fragment>)
     broke = hard
     // A block rather than a `<br>`: a `<br>` can only end the line, and a hard
     // break is meant to sit further apart than a wrap. The empty block splits

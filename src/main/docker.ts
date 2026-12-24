@@ -30,6 +30,22 @@ import { clipDir, pruneClips } from './clipboard'
 
 export type LineSink = (chunk: string) => void
 
+/** The one line of a failed start's output worth putting beside the button. */
+export function dockerFailure(output: string): string {
+  const lines = output
+    // eslint-disable-next-line no-control-regex
+    .replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '')
+    .split(/[\r\n]+/)
+    .map((l) => l.trim())
+    // Docker closes with a pointer to its help, and this app with "run failed".
+    .filter((l) => l && !/^(==>|see 'docker|run 'docker|\[vivarium\] docker run failed)/i.test(l))
+  const said = lines.reverse().find((l) => /\[vivarium\]|error|denied|failed|cannot/i.test(l)) ?? lines[0]
+  return (
+    said?.replace(/^(\[vivarium\]|docker:|error response from daemon:|\s)+/i, '') ||
+    'Docker could not start the container.'
+  )
+}
+
 export interface ExecResult {
   code: number
   stdout: string
@@ -167,14 +183,19 @@ function cleanSnippet(fragment: string): string {
     .trim()
 }
 
+/** Lower case with every offset kept: İ is the one letter that grows. */
+export function foldCase(s: string): string {
+  return s.replace(/\u0130/g, 'I').toLowerCase()
+}
+
 /**
  * One `.{0,before}term.{0,after}` window out of a transcript line, as the
  * readable line the search dialog shows — or null when nothing readable is
  * left. Shared by the container search (a grep `-o` fragment) and the host one
  * (the same window, cut in JS), so a hit reads the same from either side.
  */
-export function snippetOf(fragment: string, query: string): string | null {
-  const cut = fragment.indexOf(query)
+export function snippetOf(fragment: string, query: string, matchCase: boolean): string | null {
+  const cut = matchCase ? fragment.indexOf(query) : foldCase(fragment).indexOf(foldCase(query))
   const lead = cut < 0 ? 0 : cut
   const tail = cut < 0 ? 0 : fragment.length - cut - query.length
 
@@ -763,6 +784,19 @@ export class DockerService {
   }
 
   /**
+   * Containers whose Claude Code is being replaced by `freshenClaude`. Docker
+   * calls one running from `docker run` on, but for those seconds there is no
+   * `claude` in it, and a session opened then died with "executable file not
+   * found". Nothing may be opened in one, and the poll says it is not up yet.
+   */
+  private preparing = new Set<string>()
+
+  /** Running, and past the setup a new container gets. */
+  async isReady(project: Project): Promise<boolean> {
+    return !this.preparing.has(project.id) && (await this.isRunning(project))
+  }
+
+  /**
    * Every project's container state, in **one** docker launch.
    *
    * The per-project pair (`isRunning` + `containerExists`) is two `docker.exe`
@@ -823,7 +857,7 @@ export class DockerService {
       // 'running' is the only state that counts; 'created', 'exited', 'paused',
       // 'restarting', 'dead' and 'removing' are all not-running, which matches
       // isRunning()'s `{{.State.Running}} == true` exactly.
-      out[i].running = state === 'running'
+      out[i].running = state === 'running' && !this.preparing.has(p.id)
     })
     return out
   }
@@ -881,8 +915,11 @@ export class DockerService {
     // Exists but stopped → just start it.
     if (exists) {
       sink(`\r\n==> Starting existing container ${name}\r\n`)
-      return (await this.execStream(['start', name], sink)) === 0
+      if ((await this.execStream(['start', name], sink)) === 0) return true
+      this.reportMissingMounts(project, sink)
+      return false
     }
+    if (this.reportMissingMounts(project, sink)) return false
 
     // Fresh create: ensure image + volumes, then run.
     const built = await this.ensureImage(project.image, sink)
@@ -898,14 +935,30 @@ export class DockerService {
 
     sink(`\r\n==> Creating container ${name} (${this.imageName(project)})\r\n`)
     const args = await this.buildRunArgs(project)
-    const code = await this.execStream(args, sink)
-    if (code !== 0) {
-      // docker run can leave a half-created container behind — clean it up.
-      await this.exec(['rm', '-f', name])
-      sink('\r\n[vivarium] docker run failed\r\n')
-      return false
+    this.preparing.add(project.id)
+    try {
+      const code = await this.execStream(args, sink)
+      if (code !== 0) {
+        // docker run can leave a half-created container behind — clean it up.
+        await this.exec(['rm', '-f', name])
+        sink('\r\n[vivarium] docker run failed\r\n')
+        return false
+      }
+      await this.freshenClaude(project, sink)
+      return true
+    } finally {
+      this.preparing.delete(project.id)
     }
-    await this.freshenClaude(project, sink)
+  }
+
+  /** Docker's own words for this name a path inside its VM, not the folder. */
+  private reportMissingMounts(project: Project, sink: LineSink): boolean {
+    const missing = project.mounts.filter((m) => !existsSync(m))
+    if (!missing.length) return false
+    sink(
+      `\r\n[vivarium] Mounted folder not found: ${missing.join(', ')}. ` +
+        'Restore it, or remove it in Project settings.\r\n'
+    )
     return true
   }
 
@@ -1428,6 +1481,7 @@ export class DockerService {
    */
   async searchTranscripts(
     query: string,
+    matchCase: boolean,
     timeoutMs = 60_000
   ): Promise<{
     ok: boolean
@@ -1467,7 +1521,14 @@ export class DockerService {
             timeoutMs
           )
 
-    const r = await grep(['grep', '-rFc', '--include=*.jsonl', '-e', query, root])
+    // grep folds only ASCII in the container's C locale. The UTF-8 one folds the
+    // rest and is slower, so it is asked for only when there is a rest.
+    const command = matchCase
+      ? ['grep']
+      : /[^\x00-\x7f]/.test(query) // eslint-disable-line no-control-regex
+        ? ['env', 'LC_ALL=C.UTF-8', 'grep', '-ai']
+        : ['grep', '-i']
+    const r = await grep([...command, '-rFc', '--include=*.jsonl', '-e', query, root])
 
     if (r.code === 124) return { ok: false, counts: empty, snippets: none, error: 'timed-out' }
     // grep exits 1 for "no lines matched anywhere", which is a successful search
@@ -1516,7 +1577,8 @@ export class DockerService {
         .sort((a, b) => b.n - a.n)
         .slice(0, SNIPPET_FILES)
         .map((b) => b.file),
-      grep
+      matchCase,
+      (args) => grep([...command, ...args])
     )
     const snippets = new Map<string, string>()
     for (const [key, best] of densest) {
@@ -1549,6 +1611,7 @@ export class DockerService {
   private async transcriptSnippets(
     query: string,
     files: string[],
+    matchCase: boolean,
     grep: (args: string[]) => Promise<ExecResult>
   ): Promise<Map<string, string>> {
     const out = new Map<string, string>()
@@ -1557,7 +1620,7 @@ export class DockerService {
     const pattern = `.{0,${SNIPPET_BEFORE}}${ereEscape(query)}.{0,${SNIPPET_AFTER}}`
     // -H because grep omits the filename when handed exactly one file, and the
     // one-result case must parse like every other.
-    const r = await grep(['grep', '-EHo', '-m1', '-e', pattern, ...files]).catch(() => null)
+    const r = await grep(['-EHo', '-m1', '-e', pattern, ...files]).catch(() => null)
     if (!r || r.code > 1) return out
 
     const wanted = new Set(files)
@@ -1574,7 +1637,7 @@ export class DockerService {
       // rest are the same line again.
       if (!wanted.has(file) || out.has(file)) continue
 
-      const text = snippetOf(line.slice(at + 1), query)
+      const text = snippetOf(line.slice(at + 1), query, matchCase)
       if (text) out.set(file, text)
     }
     return out

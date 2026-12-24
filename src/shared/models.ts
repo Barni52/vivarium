@@ -163,6 +163,22 @@ export function modelOptionLabel(value: string, label?: string, detail?: string)
 }
 
 /**
+ * What a new chat is spawned on when nobody has picked a default for new chats
+ * (`Config.defaultChatModel`).
+ *
+ * The **pinned id, not the `opus` alias**: an alias moves with each release, and
+ * a default that silently becomes the next generation is not one anybody chose.
+ * It seeds `Session.model` and enforces nothing: picking another model in a chat
+ * overwrites it, and changing the default never reaches chats that exist.
+ *
+ * Opus 5.5 needs Claude Code 2.1.280 or later; an older CLI lists it only as a
+ * disabled placeholder. A new container is brought up to the published CLI at
+ * creation (DockerService.freshenClaude); an older one needs the Claude Code
+ * dialog's update first.
+ */
+export const DEFAULT_CHAT_MODEL = 'claude-opus-5-5'
+
+/**
  * The effort levels, weakest first — the order the picker draws them in, which
  * is the only reason an order is written down at all.
  *

@@ -1,9 +1,10 @@
 import React from 'react'
 import { useStore } from '../../state/store'
-import { Overlay, Panel, FooterButton, ImageToggle, fieldStyle, labelStyle } from '../ui'
+import { Overlay, Panel, FieldError, FooterButton, ImageToggle, fieldStyle, labelStyle } from '../ui'
 import { MountList } from '../MountList'
 import { Monitor, Restart, Trash } from '../Icons'
 import { mergeMounts } from '../../paths'
+import { useMissingPaths } from '../useMissingPaths'
 
 export function ProjectSettings(): React.ReactElement | null {
   const st = useStore((s) => s.st)
@@ -12,6 +13,10 @@ export function ProjectSettings(): React.ReactElement | null {
   const saveSettings = useStore((s) => s.saveSettings)
   const restart = useStore((s) => s.restart)
   const requestDeleteProject = useStore((s) => s.requestDeleteProject)
+
+  // Nothing to restart before the first start.
+  const hasContainer = useStore((s) => !!s.st && !!s.states[s.st.id]?.exists)
+  const missing = useMissingPaths(st ? [st.basePath.trim(), ...st.mounts] : [])
 
   if (!st) return null
   const slim = st.image === 'slim'
@@ -46,6 +51,7 @@ export function ProjectSettings(): React.ReactElement | null {
               onChange={(e) => setSt({ basePath: e.target.value })}
               style={fieldStyle(true)}
             />
+            {missing.has(st.basePath.trim()) && <FieldError>This folder does not exist.</FieldError>}
             {/* The consequence main acts on (see the updateProject handler),
                 said before Save rather than discovered after. */}
             {host && (
@@ -85,6 +91,7 @@ export function ProjectSettings(): React.ReactElement | null {
               <MountList
                 mounts={st.mounts}
                 basePath={st.basePath}
+                missing={missing}
                 draft={st.mountDraft}
                 setDraft={(v) => setSt({ mountDraft: v })}
                 locked={st.locked}
@@ -121,7 +128,7 @@ export function ProjectSettings(): React.ReactElement | null {
           )}
 
           <div className="field-actions">
-            {!host && (
+            {!host && hasContainer && (
               <button className="control-button" onClick={() => restart(st.id)}>
                 <Restart />
                 Restart container

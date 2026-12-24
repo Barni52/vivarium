@@ -14,6 +14,7 @@ import {
   formatStats,
   gitBranch,
   resolveDiffBase,
+  uncommittedNote,
   writeBranchDiff
 } from './git'
 import type { ChatService } from './chat'
@@ -156,6 +157,7 @@ const TOOLS = [
       'a name, its model and a status: idle, working, waiting (blocked on a question to the user), ' +
       'offline (no process running; sending to it starts one if its project is available), or ' +
       'elsewhere (running in another Vivarium window, so it cannot be messaged or stopped from here). ' +
+      'problem says what stopped a chat’s last turn, for example an expired login: that chat is idle, not done. ' +
       'Your own chat is marked self. Each project also lists its folders; a chat in one names it as ' +
       'folder. createdBy, on a chat or a folder, is the id of the chat whose agent created it. ' +
       'Workflow IDs link to list_workflows.',
@@ -625,6 +627,7 @@ export class OrchestrationServer {
           name: s.name,
           model: s.model,
           status: chat.findActivity(s.id) ?? 'offline',
+          ...(chat.findProblem(s.id) ? { problem: chat.findProblem(s.id) } : {}),
           ...(memberships.has(s.id) ? { workflows: memberships.get(s.id) } : {}),
           // Only a folder that exists: a dangling id is drawn loose, so it is
           // reported loose too.
@@ -874,7 +877,8 @@ export class OrchestrationServer {
     return {
       text:
         `Wrote the diff of ${gitBranch(project.basePath)} against ${base} (project ${project.name}) ` +
-        `to ${where}${r.stats ? `: ${formatStats(r.stats)}` : ''}.`
+        `to ${where}${r.stats ? `: ${formatStats(r.stats)}` : ''}.` +
+        (r.uncommitted ? ` ${uncommittedNote(r.uncommitted)}` : '')
     }
   }
 

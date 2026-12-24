@@ -1487,6 +1487,8 @@ function ToolCard({
               color: statusColor(entry.status),
               flex: '0 1 auto',
               minWidth: 0,
+              // A long failure wraps in its half and leaves the command readable.
+              maxWidth: '50%',
               overflowWrap: 'anywhere'
             }}
           >
@@ -1628,6 +1630,7 @@ function ToolCard({
 function tok(n: number): string {
   if (n < 1000) return String(n)
   const k = n / 1000
+  if (k >= 999.5) return `${Math.round(k / 100) / 10}M`
   return k < 100 ? `${Math.round(k * 10) / 10}k` : `${Math.round(k)}k`
 }
 

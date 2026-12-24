@@ -2,10 +2,11 @@ import React from 'react'
 import type { ProjectKind } from '@shared/types'
 import { useStore } from '../../state/store'
 import { MONO } from '../../theme'
-import { Overlay, Panel, FooterButton, ImageToggle, fieldStyle, labelStyle } from '../ui'
+import { Overlay, Panel, FieldError, FooterButton, ImageToggle, fieldStyle, labelStyle } from '../ui'
 import { MountList } from '../MountList'
 import { ContainerCube, Monitor } from '../Icons'
-import { mergeMounts } from '../../paths'
+import { leaf, mergeMounts } from '../../paths'
+import { useMissingPaths } from '../useMissingPaths'
 
 // The first decision in the dialog, and the only one that cannot be taken back
 // (Project.kind is fixed at creation), so it is two cards rather than a toggle
@@ -111,6 +112,29 @@ export function AddProject(): React.ReactElement {
 
   const slim = ap.image === 'slim'
   const host = ap.kind === 'host'
+  const basePath = ap.basePath.trim()
+  const missing = useMissingPaths([basePath, ...ap.mounts])
+  const [busy, setBusy] = React.useState(false)
+  const [error, setError] = React.useState('')
+  const ready = !!basePath && !missing.has(basePath) && !busy
+  const create = async (): Promise<void> => {
+    if (!ready) return
+    setBusy(true)
+    // Asked again here: the hook answers a moment after the last keystroke, and
+    // a click can come before that.
+    const gone = await window.vivarium.missingPaths([basePath, ...(host ? [] : ap.mounts)])
+    if (gone.length) {
+      setError(`Folder not found: ${gone.join(', ')}`)
+      setBusy(false)
+      return
+    }
+    try {
+      await createProject()
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e))
+      setBusy(false)
+    }
+  }
 
   return (
     <Overlay onClose={closeDialog} center>
@@ -136,9 +160,11 @@ export function AddProject(): React.ReactElement {
           <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
             <label style={labelStyle}>Project name</label>
             <input
+              autoFocus
+              aria-label="Project name"
               value={ap.name}
               onChange={(e) => setAp({ name: e.target.value })}
-              placeholder="my-service"
+              placeholder={leaf(basePath) || 'my-service'}
               style={fieldStyle()}
             />
           </div>
@@ -147,8 +173,12 @@ export function AddProject(): React.ReactElement {
             <label style={labelStyle}>Base folder</label>
             <div className="field-actions">
               <input
+                aria-label="Base folder"
                 value={ap.basePath}
-                onChange={(e) => setAp({ basePath: e.target.value })}
+                onChange={(e) => {
+                  setError('')
+                  setAp({ basePath: e.target.value })
+                }}
                 placeholder="C:\projects\my-service"
                 style={{ ...fieldStyle(true), flex: 1 }}
               />
@@ -156,6 +186,7 @@ export function AddProject(): React.ReactElement {
                 Browse…
               </button>
             </div>
+            {!!basePath && missing.has(basePath) && <FieldError>This folder does not exist.</FieldError>}
           </div>
 
           {/* Hidden rather than disabled on a host project: none of it has a
@@ -165,6 +196,7 @@ export function AddProject(): React.ReactElement {
             <MountList
               mounts={ap.mounts}
               basePath={ap.basePath}
+              missing={missing}
               draft={ap.mountDraft}
               setDraft={(v) => setAp({ mountDraft: v })}
               onAdd={addMounts}
@@ -201,8 +233,9 @@ export function AddProject(): React.ReactElement {
         </div>
 
         <div className="dialog-actions">
+          {error && <FieldError>{error}</FieldError>}
           <FooterButton onClick={closeDialog}>Cancel</FooterButton>
-          <FooterButton primary onClick={createProject}>
+          <FooterButton primary disabled={!ready} onClick={() => void create()}>
             {host ? 'Create host project' : 'Create project'}
           </FooterButton>
         </div>

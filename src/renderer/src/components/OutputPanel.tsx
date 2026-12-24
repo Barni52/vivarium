@@ -49,7 +49,8 @@ export function OutputPanel({ sidebar }: { sidebar: number }): React.ReactElemen
 
   React.useEffect(() => {
     if (!notice) return
-    const t = setTimeout(() => setNotice(null), NOTICE_MS)
+    // Something to act on is given longer than a confirmation.
+    const t = setTimeout(() => setNotice(null), notice.failed || notice.note ? NOTICE_MS * 3 : NOTICE_MS)
     return () => clearTimeout(t)
   }, [notice, setNotice])
 
@@ -226,14 +227,24 @@ export function OutputPanel({ sidebar }: { sidebar: number }): React.ReactElemen
             padding: '7px 14px',
             borderTop: '1px solid var(--border)',
             fontSize: 11.5,
-            color: 'var(--accent2)',
+            flexWrap: 'wrap',
+            color: notice.failed ? 'var(--danger)' : 'var(--accent2)',
             minWidth: 0
           }}
         >
-          <span style={{ minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+          <span
+            style={{
+              minWidth: 0,
+              overflow: 'hidden',
+              textOverflow: 'ellipsis',
+              // A failure is a sentence and has to be readable to its end.
+              whiteSpace: notice.failed ? 'normal' : 'nowrap'
+            }}
+          >
             {notice.text}
           </span>
           {notice.counts && <LineCounts counts={notice.counts} />}
+          {notice.note && <span style={{ flexBasis: '100%', color: 'var(--warn)' }}>{notice.note}</span>}
         </div>
       )}
     </div>

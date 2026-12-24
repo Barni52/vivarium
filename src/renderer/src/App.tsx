@@ -2,9 +2,9 @@ import React from 'react'
 import { useStore } from './state/store'
 import { TitleBar } from './components/TitleBar'
 import { WorkflowEditor } from './components/Workflows'
-import { Sidebar } from './components/Sidebar'
+import { Sidebar, useSidebar } from './components/Sidebar'
 import { TerminalHost } from './components/TerminalHost'
-import { OutputPanel, OUTPUT_MIN_SPACE } from './components/OutputPanel'
+import { OutputPanel } from './components/OutputPanel'
 import { AddProject } from './components/dialogs/AddProject'
 import { ProjectSettings } from './components/dialogs/ProjectSettings'
 import { AddSessionPopover } from './components/dialogs/AddSessionPopover'
@@ -38,27 +38,9 @@ export function App(): React.ReactElement {
   const dialog = useStore((s) => s.dialog)
   const sidebarCollapsed = useStore((s) => s.sidebarCollapsed)
   const outputOpen = useStore((s) => s.outputOpen)
-  // Give Output and the active session room to coexist. Restore the sidebar
-  // automatically when Output closes or the window widens.
-  const width = useStore((s) => s.sidebarWidth)
-  const fits = React.useMemo(() => window.matchMedia(`(min-width: ${width + OUTPUT_MIN_SPACE}px)`), [width])
-  const subscribe = React.useCallback(
-    (change: () => void) => {
-      fits.addEventListener('change', change)
-      return () => fits.removeEventListener('change', change)
-    },
-    [fits]
-  )
-  const wide = React.useSyncExternalStore(subscribe, () => fits.matches)
-  const [windowWidth, setWindowWidth] = React.useState(window.innerWidth)
-  React.useEffect(() => {
-    const update = () => setWindowWidth(window.innerWidth)
-    window.addEventListener('resize', update)
-    return () => window.removeEventListener('resize', update)
-  }, [])
-  const splitWide = windowWidth >= width + 686
-  const split = useStore((s) => !!s.companion)
-  const autoHide = (outputOpen && !wide) || (split && !splitWide)
+  // Hidden while a split or Output leaves it no room, and back when they close
+  // or the window widens.
+  const { width, hidden: autoHide } = useSidebar()
   const showSidebar = !sidebarCollapsed && !autoHide
   // At laptop widths, let the user reach a different workflow without
   // dismantling the pair of sessions underneath it.
@@ -139,6 +121,33 @@ export function App(): React.ReactElement {
           return
         }
       }
+      // The caret is usually in the composer, and the row a rename happens in is
+      // over in the project list. A focused row answers F2 for itself, and a
+      // terminal has its own use for it.
+      if (
+        e.key === 'F2' &&
+        !state.dialog &&
+        !state.contextMenu &&
+        state.selectedSessionId &&
+        !(e.target instanceof Element && e.target.closest('.xterm, [data-nav], .sidebar input'))
+      ) {
+        const id = state.selectedSessionId
+        const project = state.config.projects.find((p) => p.sessions.some((s) => s.id === id))
+        const session = project?.sessions.find((s) => s.id === id)
+        if (!project || !session) return
+        e.preventDefault()
+        const foldedFolders = { ...state.foldedFolders }
+        if (session.folderId) delete foldedFolders[session.folderId]
+        useStore.setState({
+          showProjects: true,
+          sidebarCollapsed: false,
+          expanded: { ...state.expanded, [project.id]: true },
+          foldedFolders
+        })
+        if (autoHide) setDrawer(true)
+        state.startRename(id, session.name)
+        return
+      }
       // `e.code`, not `e.key`: with Shift held, `key` is 'T' on a US layout but
       // whatever the layout puts on that key elsewhere, and the shortcut is
       // about the physical key.
@@ -152,7 +161,7 @@ export function App(): React.ReactElement {
     }
     window.addEventListener('keydown', onKey, true)
     return () => window.removeEventListener('keydown', onKey, true)
-  }, [cycleTheme, toggleSidebar, floating])
+  }, [cycleTheme, toggleSidebar, floating, autoHide])
 
   React.useEffect(() => {
     // debug handle for automated smoke tests / DevTools inspection

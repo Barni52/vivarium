@@ -346,6 +346,17 @@ export function WorkflowEditor(): React.ReactElement {
     () => initial ?? { id: '', name: '', lead: selected ?? '', sessions: [], projects: [], folders: [] }
   )
   const [remove, setRemove] = React.useState(false)
+  // What is already in it comes first: with a dozen projects the members were
+  // somewhere down the list. Taken once, so ticking a row does not move it.
+  const [at] = React.useState(() => new Set(draft.id ? groupSessions(projects, [draft])[0].members : []))
+  const ordered = React.useMemo(() => {
+    const holds = (p: (typeof projects)[number]): boolean =>
+      !!initial?.projects.includes(p.id) || p.sessions.some((s) => at.has(s.id))
+    return [...projects.filter(holds), ...projects.filter((p) => !holds(p))].map((p) => ({
+      ...p,
+      sessions: [...p.sessions.filter((s) => at.has(s.id)), ...p.sessions.filter((s) => !at.has(s.id))]
+    }))
+  }, [projects, at, initial])
   const members = new Set(groupSessions(projects, [draft])[0].members)
   const inherited = new Set(
     groupSessions(projects, [{ ...draft, sessions: [], projects: [], folders: [] }])[0].members
@@ -531,7 +542,7 @@ export function WorkflowEditor(): React.ReactElement {
                 />
               </div>
               <div className="membership">
-                {projects.map((p) => {
+                {ordered.map((p) => {
                   const whole = draft.projects.includes(p.id)
                   const projectMatch = match(p.name, p.basePath)
                   const folders = (p.folders ?? []).filter((f) => projectMatch || match(f.name))
@@ -607,7 +618,7 @@ export function WorkflowEditor(): React.ReactElement {
                     {remove ? 'Confirm ungroup' : 'Ungroup'}
                   </button>
                 )}
-                <span>{members.size} sessions</span>
+                <span>{members.size === 1 ? '1 session' : `${members.size} sessions`}</span>
                 <button
                   className="primary-action"
                   disabled={

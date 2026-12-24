@@ -291,6 +291,7 @@ function toolTitle(name: string, input: Json): string {
     case 'NotebookEdit':
       return path
     case 'Bash':
+    case 'PowerShell':
       return compact(str(input.command), 160)
     case 'Grep':
       return `${str(input.pattern)}${input.path ? ` in ${str(input.path)}` : ''}`
@@ -554,6 +555,77 @@ export interface MapResult {
   model: string | null
   /** sub-log rows keyed by their spawning tool_use id (stream only) */
   subagents: Map<string, ChatEntry[]>
+}
+
+const SIGNED_OUT =
+  'Claude is signed out, so nothing was answered. Open an agent session in this project, type /login, then send your message again.'
+
+/** The CLI's own error code where it sends one, its wording where it does not. */
+function isSignedOut(code: string, text: string): boolean {
+  return (
+    code === 'authentication_failed' ||
+    code === 'oauth_org_not_allowed' ||
+    /^(failed to authenticate|not logged in|invalid api key)/i.test(text)
+  )
+}
+
+/**
+ * Classify the tool calls an interrupt killed.
+ *
+ * **Position, not wording.** Reopened, a cancelled call and a genuinely failed
+ * one are both `is_error: true`, so the rule is: the error tool_results with
+ * nothing after them in the turn but the interrupt marker are the cancelled
+ * ones. A tool that really failed earlier always has assistant blocks after it,
+ * because the agent kept going.
+ *
+ * Rows are changed in place and returned, for a caller that has to ship them.
+ */
+export function markCancelled(entries: ChatEntry[], from = 0): ChatEntry[] {
+  const changed: ChatEntry[] = []
+  for (let i = entries.length - 1; i >= from; i--) {
+    const e = entries[i]
+    if (!(e.kind === 'stop' && e.text === 'interrupted')) continue
+    for (let j = i - 1; j >= from; j--) {
+      const prev = entries[j]
+      if (prev.kind === 'tool') {
+        if (prev.status !== 'error') break
+        prev.status = 'cancelled'
+        // The synthetic result carries only "The user doesn't want to proceed
+        // with this tool use…", so an open card would be a card showing nothing.
+        prev.result = 'cancelled'
+        prev.body = { kind: 'none', text: '', truncated: false }
+        changed.push(prev)
+        continue
+      }
+      if (prev.kind === 'plan') {
+        // A denied plan sitting above the marker was cancelled, not denied —
+        // which is what actually happened to it.
+        if (prev.state === 'denied') {
+          prev.state = 'cancelled'
+          changed.push(prev)
+        }
+        continue
+      }
+      if (prev.kind === 'sent') {
+        if (prev.status !== 'error') break
+        prev.status = 'cancelled'
+        prev.error = undefined
+        changed.push(prev)
+        continue
+      }
+      if (
+        prev.kind === 'ask' ||
+        prev.kind === 'question' ||
+        prev.kind === 'todo' ||
+        prev.kind === 'task'
+      ) {
+        continue
+      }
+      break
+    }
+    break
+  }
+  return changed
 }
 
 /**
@@ -1173,7 +1245,19 @@ export class ChatMapper {
       const type = str(b.type)
       if (type === 'text') {
         const md = str(b.text).trim()
-        if (md) {
+        // The CLI reports a failed API call as something Claude said. Read as
+        // prose, an expired login was an ordinary answer under a finished turn.
+        if (md && (line.isApiErrorMessage === true || str(line.error))) {
+          this.push({
+            id: this.blockId(msgId, 'text'),
+            role: 'stop',
+            at,
+            turn: this.turn,
+            kind: 'stop',
+            text: isSignedOut(str(line.error), md) ? SIGNED_OUT : md,
+            tone: 'alert'
+          })
+        } else if (md) {
           this.push({
             id: this.blockId(msgId, 'text'),
             role: 'claude',
@@ -1728,54 +1812,9 @@ export class ChatMapper {
   }
 
   // ---- turn-level sweeps --------------------------------------------------
-  /**
-   * Classify the tool calls an interrupt killed.
-   *
-   * **Position, not wording.** Reopened, a cancelled call and a genuinely failed
-   * one are both `is_error: true`, so the rule is: the error tool_results with
-   * nothing after them in the turn but the interrupt marker are the cancelled
-   * ones. A tool that really failed earlier always has assistant blocks after it,
-   * because the agent kept going.
-   */
+  /** See the function of the same name. */
   markCancelled(from = this.turnStart): void {
-    for (let i = this.entries.length - 1; i >= from; i--) {
-      const e = this.entries[i]
-      if (!(e.kind === 'stop' && e.text === 'interrupted')) continue
-      for (let j = i - 1; j >= from; j--) {
-        const prev = this.entries[j]
-        if (prev.kind === 'tool') {
-          if (prev.status !== 'error') break
-          prev.status = 'cancelled'
-          // The synthetic result carries only "The user doesn't want to proceed
-          // with this tool use…", so an open card would be a card showing nothing.
-          prev.result = 'cancelled'
-          prev.body = { kind: 'none', text: '', truncated: false }
-          continue
-        }
-        if (prev.kind === 'plan') {
-          // A denied plan sitting above the marker was cancelled, not denied —
-          // which is what actually happened to it.
-          if (prev.state === 'denied') prev.state = 'cancelled'
-          continue
-        }
-        if (prev.kind === 'sent') {
-          if (prev.status !== 'error') break
-          prev.status = 'cancelled'
-          prev.error = undefined
-          continue
-        }
-        if (
-          prev.kind === 'ask' ||
-          prev.kind === 'question' ||
-          prev.kind === 'todo' ||
-          prev.kind === 'task'
-        ) {
-          continue
-        }
-        break
-      }
-      return
-    }
+    markCancelled(this.entries, from)
   }
 
   /**

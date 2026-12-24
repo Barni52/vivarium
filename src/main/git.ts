@@ -54,17 +54,29 @@ function run(cmd: string, args: string[], cwd: string): Promise<RunResult> {
   })
 }
 
+/** Whether a ref names a commit in this repo. Guarded by `isDiffBase` at every caller. */
+async function refExists(cwd: string, ref: string): Promise<boolean> {
+  return (await run('git', ['rev-parse', '--verify', '--quiet', `${ref}^{commit}`], cwd)).code === 0
+}
+
 /**
  * The base for a project with nothing picked: what the repo itself calls its
- * default, then the old global setting, then `origin/master`.
+ * default, then the old global setting, then `origin/master`, then whichever
+ * ordinary main branch it has.
  *
  * `origin/HEAD` is a local ref that `git clone` sets and `git init` plus
- * `git remote add` does not, so it can be absent from a perfectly good repo.
+ * `git remote add` does not, so it can be absent from a perfectly good repo. A
+ * repo with no remote has none of the `origin/` ones, which is what the local
+ * names are for.
  */
 async function fallbackBase(project: Project, config: Config): Promise<string> {
   const head = await run('git', ['symbolic-ref', '--short', 'refs/remotes/origin/HEAD'], project.basePath)
   const ref = head.code === 0 ? head.stdout.trim() : ''
-  return ref && isDiffBase(ref) ? ref : config.diffBase || DEFAULT_DIFF_BASE
+  if (ref && isDiffBase(ref)) return ref
+  const usual = config.diffBase || DEFAULT_DIFF_BASE
+  for (const name of [usual, DEFAULT_DIFF_BASE, 'origin/main', 'main', 'master'])
+    if (isDiffBase(name) && (await refExists(project.basePath, name))) return name
+  return usual
 }
 
 /** The base this project's diff is taken against, for the UI and for agents alike. */
@@ -116,7 +128,8 @@ function mountPathspecs(project: Project): { specs: string[]; hadMounts: boolean
 /**
  * Fetch origin, then write a diff of the current branch vs `base` (committed
  * only, `<base>...HEAD`) into `<outputFolder>/<branch>/changes.txt`.
- * Always writes a file so the user gets feedback even on error.
+ * A diff git could not take is a failure and writes nothing: a `changes.txt`
+ * holding an error message read as a finished diff to people and agents alike.
  *
  * **The whole repository, not the mounts.** A branch is reviewed and described
  * as a whole, and a diff limited to the mounted folders left out every change
@@ -138,23 +151,28 @@ export async function writeBranchDiff(
   if (!isDiffBase(base)) return { ok: false, message: `not a branch or ref name: ${base}` }
 
   // 1. Fetch remote — non-fatal (offline / no origin still lets a stale diff run).
-  const fetched = await run('git', ['fetch', 'origin', '--prune'], cwd)
-  const fetchNote = fetched.code === 0 ? '' : `git fetch failed: ${fetched.stderr.trim() || 'unknown error'}`
+  // Skipped without an `origin`, where the failure would say nothing about the diff.
+  const hasOrigin = (await run('git', ['remote', 'get-url', 'origin'], cwd)).code === 0
+  const fetched = hasOrigin ? await run('git', ['fetch', 'origin', '--prune'], cwd) : null
+  // One line: the header is read a `#` line at a time.
+  const fetchNote =
+    fetched && fetched.code !== 0
+      ? `git fetch failed: ${fetched.stderr.trim().replace(/\s+/g, ' ') || 'unknown error'}`
+      : ''
 
   // 2. Build + run the diff.
-  let body: string
-  let stats: DiffStats | undefined
-  let files: DiffFileStat[] = []
   const range = `${base}...HEAD`
-  const diff = await run('git', ['diff', range], cwd)
-  if (diff.code !== 0) {
-    body = `git diff failed:\n${diff.stderr.trim() || 'unknown error'}`
-  } else {
-    body = diff.stdout.trim() ? diff.stdout : 'No differences.'
-    const counted = await numstat(cwd, ['diff', '--numstat', '-z', range])
-    stats = counted?.stats
-    files = counted?.files ?? []
+  if (!(await refExists(cwd, base))) {
+    return { ok: false, message: `${base} does not exist in this repository. Compare with another branch.` }
   }
+  const diff = await run('git', ['diff', range], cwd)
+  if (diff.code !== 0) return { ok: false, message: `git diff failed: ${gitError(diff)}` }
+  const body = diff.stdout.trim() ? diff.stdout : 'No differences.'
+  const counted = await numstat(cwd, ['diff', '--numstat', '-z', range])
+  const stats = counted?.stats
+  const files = counted?.files ?? []
+  const status = await run('git', ['status', '--porcelain'], cwd)
+  const uncommitted = status.stdout.split('\n').filter(Boolean).length
 
   // 3. Header + write changes.txt.
   const header = [
@@ -165,6 +183,7 @@ export async function writeBranchDiff(
     stats ? `# stat:    ${formatStats(stats)}` : null,
     `# generated: ${new Date().toISOString()}`,
     fetchNote ? `# note:    ${fetchNote}` : null,
+    uncommitted ? `# note:    ${uncommittedNote(uncommitted)}` : null,
     ...(files.length ? ['# files:', ...formatFileTree(files).map((row) => `#   ${row}`)] : []),
     ''
   ]
@@ -176,7 +195,11 @@ export async function writeBranchDiff(
   const file = join(dir, 'changes.txt')
   await mkdir(dir, { recursive: true })
   await writeFile(file, `${header}\n${body}\n`, 'utf8')
-  return { ok: true, message: file, folder, stats }
+  return { ok: true, message: file, folder, stats, uncommitted }
+}
+
+export function uncommittedNote(files: number): string {
+  return `${files} uncommitted ${files === 1 ? 'file is' : 'files are'} not in this diff.`
 }
 
 /**

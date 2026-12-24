@@ -9,6 +9,7 @@ import { MONO } from '../theme'
 export function MountList({
   mounts,
   basePath,
+  missing,
   draft,
   setDraft,
   onAdd,
@@ -21,6 +22,8 @@ export function MountList({
   mounts: string[]
   /** base folder, used only to display mounts relative to it */
   basePath: string
+  /** the ones that are not on disk, which docker will refuse to mount */
+  missing?: Set<string>
   draft?: string
   setDraft?: (v: string) => void
   /** takes a batch: the field splits on commas, the picker is multi-select */
@@ -265,6 +268,9 @@ export function MountList({
               >
                 {relLabel(basePath, m)}
               </span>
+              {missing?.has(m) && (
+                <span style={{ flex: 'none', fontSize: 11.5, color: 'var(--danger)' }}>not found</span>
+              )}
               <span
                 title={targets[i]?.target}
                 style={{

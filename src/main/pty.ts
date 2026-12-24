@@ -1,11 +1,12 @@
 import * as pty from 'node-pty'
 import { execFile } from 'child_process'
+import { homedir } from 'os'
 import type { IPty } from 'node-pty'
 import type { Project, Session } from '@shared/types'
 import { isHostProject } from '@shared/projects'
 import type { DockerService } from './docker'
 import { ensureHostBridgeFiles } from './bridge'
-import { cmdLine, hostConversationExists, resolveClaude, withoutParentSession } from './host'
+import { cmdLine, folderMissing, hostConversationExists, resolveClaude, withoutParentSession } from './host'
 
 type Emit = (channel: string, payload: unknown) => void
 
@@ -110,8 +111,8 @@ export class PtyManager {
         session.type === 'agent' ? 'agent' : 'shell',
         session.id
       )
-      // cwd is irrelevant for the docker client; use a safe existing dir.
-      cwd = project.basePath
+      // Irrelevant to the docker client, but it has to exist or nothing starts.
+      cwd = !project.basePath || folderMissing(project.basePath) ? homedir() : project.basePath
     }
 
     let proc: IPty

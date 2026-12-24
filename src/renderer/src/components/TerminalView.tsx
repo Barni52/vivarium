@@ -5,7 +5,18 @@ import { WebglAddon } from '@xterm/addon-webgl'
 import { SearchAddon, type ISearchOptions } from '@xterm/addon-search'
 import type { Project, Session } from '@shared/types'
 import { useStore } from '../state/store'
-import { Chevron, Close, Copy, Paste, Refresh, Search, SelectAll, ZoomIn, ZoomOut } from './Icons'
+import {
+  Chevron,
+  Close,
+  Copy,
+  OpenExternal,
+  Paste,
+  Refresh,
+  Search,
+  SelectAll,
+  ZoomIn,
+  ZoomOut
+} from './Icons'
 import { MONO, themeFor, tokensFor, type ThemeName } from '../theme'
 
 /**
@@ -147,6 +158,24 @@ function wheelLines(term: Terminal, ev: WheelEvent): number {
   return typeof n === 'number' && !Number.isNaN(n) ? n : Math.sign(ev.deltaY) * 3
 }
 
+/**
+ * The text of an OSC 52 clipboard write, or null when there is nothing to write.
+ *
+ * The payload is `<targets>;<base64 of UTF-8>`. A payload of `?` asks to *read*
+ * the clipboard and is never answered: a container must not see what was copied
+ * on Windows.
+ */
+function clipboardWrite(data: string): string | null {
+  const payload = data.slice(data.indexOf(';') + 1)
+  if (!payload || payload === '?') return null
+  try {
+    const bytes = Uint8Array.from(atob(payload), (c) => c.charCodeAt(0))
+    return new TextDecoder().decode(bytes)
+  } catch {
+    return null // not base64
+  }
+}
+
 // A terminal narrower/shorter than this isn't a terminal, it's a collapsed box
 // mid-layout. FitAddon clamps to 2x1 rather than refusing, so it has to be us
 // who refuses (see fitNow).
@@ -250,6 +279,46 @@ export function TerminalView({
     })
     const fit = new FitAddon()
     term.loadAddon(fit)
+
+    // --- links (OSC 8) -----------------------------------------------------
+    // xterm's own handler asks in a confirm() and then calls window.open, which
+    // this window denies, so a click went nowhere. The hovered link is kept for
+    // the context menu: a TUI breaks a long URL over several rows with real
+    // newlines, so the link's target is the only whole copy of it.
+    let hoveredLink: string | null = null
+    let pressedAt = { x: 0, y: 0 }
+    term.options.linkHandler = {
+      activate: (e, uri) => {
+        // xterm calls this for any button, and for a drag that ends on the link
+        // it began on, which is how you select one.
+        const moved = Math.hypot(e.clientX - pressedAt.x, e.clientY - pressedAt.y)
+        if (e.button !== 0 || moved > 4) return
+        // A TUI that tracks the mouse gets this click too. On the host it can
+        // open the browser itself; in a container it has none to open.
+        if (project.kind === 'host' && term.modes.mouseTrackingMode !== 'none') return
+        void window.vivarium.openExternal(uri)
+      },
+      hover: (_e, uri) => {
+        hoveredLink = uri
+      },
+      leave: () => {
+        hoveredLink = null
+      }
+    }
+
+    // --- clipboard writes from the program (OSC 52) ------------------------
+    // How Claude Code copies: "c to copy" on the login screen, and any mouse
+    // selection made in its full-screen mode, where it owns the mouse and xterm
+    // selects nothing. xterm drops the sequence unless someone handles it. Only
+    // the selected session may write, so an agent working in the background
+    // cannot replace what you just copied.
+    const oscSub = term.parser.registerOscHandler(52, (data) => {
+      const text = clipboardWrite(data)
+      if (text && useStore.getState().selectedSessionId === session.id) {
+        window.vivarium.clipboardWriteText(text)
+      }
+      return true
+    })
     // React can clear the ref before the passive cleanup detaches listeners.
     const mountedHost = hostRef.current!
     term.open(mountedHost)
@@ -334,8 +403,18 @@ export function TerminalView({
     const terms = ((window as unknown as { __vivTerms?: Record<string, Terminal> }).__vivTerms ??= {})
     terms[session.id] = term
 
-    // keystrokes → pty
-    const dataSub = term.onData((data) => window.vivarium.writeSession(session.id, data))
+    // keystrokes → pty, or, once there is none behind the terminal, a way back.
+    let ended = false
+    const sayEnded = (why: string): void => {
+      ended = true
+      term.write(`\r\n${why}\r\n\x1b[2mPress Enter to restart.\x1b[0m\r\n`)
+    }
+    const dataSub = term.onData((data) => {
+      if (!ended) return window.vivarium.writeSession(session.id, data)
+      if (data !== '\r') return
+      ended = false
+      void openPty(1)
+    })
 
     // pty → terminal (also carries container build/create output before the pty exists)
     const offData = window.vivarium.onPtyData((e) => {
@@ -345,7 +424,7 @@ export function TerminalView({
       if (e.sessionId === session.id) {
         setLive(session.id, false)
         setActivity(session.id, 'idle')
-        term.write('\r\n\x1b[2m[session ended]\x1b[0m\r\n')
+        sayEnded('\x1b[2m[session ended]\x1b[0m')
       }
     })
     // container lifecycle output (from the project power button) — only the
@@ -499,10 +578,26 @@ export function TerminalView({
     const onContext = (ev: MouseEvent): void => {
       ev.preventDefault()
       const z = useStore.getState()
+      const link = hoveredLink
       z.openContextMenu(
         ev.clientX,
         ev.clientY,
         [
+          ...(link
+            ? [
+                {
+                  label: 'Copy link',
+                  icon: <Copy size={14} />,
+                  onSelect: () => window.vivarium.clipboardWriteText(link)
+                },
+                {
+                  label: 'Open link',
+                  icon: <OpenExternal size={14} />,
+                  onSelect: () => void window.vivarium.openExternal(link)
+                },
+                { label: '---' }
+              ]
+            : []),
           {
             label: 'Copy',
             icon: <Copy size={14} />,
@@ -581,6 +676,11 @@ export function TerminalView({
       passive: false
     })
 
+    const onPress = (ev: MouseEvent): void => {
+      pressedAt = { x: ev.clientX, y: ev.clientY }
+    }
+    mountedHost.addEventListener('mousedown', onPress, { capture: true })
+
     // --- open the pty ------------------------------------------------------
     // This never starts the container: main refuses to (see ipc.ts openSession),
     // the user starts it explicitly and TerminalHost mounts this view once it is
@@ -599,6 +699,7 @@ export function TerminalView({
       const res = await window.vivarium.openSession(project.id, session.id, term.cols, term.rows)
       if (cancelled) return
       if (res.ok) {
+        ended = false
         setLive(session.id, true)
         return
       }
@@ -621,7 +722,9 @@ export function TerminalView({
       // TerminalHost keeps a dead terminal mounted on the strength of it.
       setLive(session.id, false)
       if (res.reason === 'docker-missing') {
-        term.write('\r\n\x1b[31mdocker not found on PATH — start Docker/Rancher Desktop.\x1b[0m\r\n')
+        sayEnded('\x1b[31mdocker not found on PATH — start Docker/Rancher Desktop.\x1b[0m')
+      } else if (res.reason === 'folder-missing') {
+        sayEnded(`\x1b[31mProject folder not found: ${res.message ?? ''}\x1b[0m`)
       } else if (res.reason === 'claude-missing') {
         // A host project's agent is the Windows install, not the image's.
         term.write(
@@ -633,7 +736,7 @@ export function TerminalView({
         // still land here.
         term.write('\r\n\x1b[2mcontainer is stopped — start it to open this session.\x1b[0m\r\n')
       } else {
-        term.write('\r\n\x1b[31mfailed to open session.\x1b[0m\r\n')
+        sayEnded('\x1b[31mfailed to open session.\x1b[0m')
       }
     }
     void openPty(1)
@@ -665,6 +768,7 @@ export function TerminalView({
       cancelled = true
       if (retry) clearTimeout(retry)
       dataSub.dispose()
+      oscSub.dispose()
       resultsSub.dispose()
       searchRef.current = null
       offData()
@@ -673,6 +777,7 @@ export function TerminalView({
       el?.removeEventListener('contextmenu', onContext)
       el?.removeEventListener('wheel', onWheel)
       mountedHost.removeEventListener('wheel', onWheelCapture, { capture: true })
+      mountedHost.removeEventListener('mousedown', onPress, { capture: true })
       ro.disconnect()
       window.removeEventListener('resize', doFit)
       document.removeEventListener('visibilitychange', onVisible)

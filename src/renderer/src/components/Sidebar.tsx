@@ -2,15 +2,44 @@ import React from 'react'
 import { WorkflowList } from './Workflows'
 import { Keyboard } from '@phosphor-icons/react/dist/csr/Keyboard'
 import { Palette } from '@phosphor-icons/react/dist/csr/Palette'
-import { useStore } from '../state/store'
+import { SIDEBAR_MIN, useStore } from '../state/store'
 import { CollapseAll, Plus, Search } from './Icons'
 import { PanelBtn } from './ui'
 import { ProjectRow } from './ProjectRow'
 import { OUTPUT_MIN_SPACE } from './OutputPanel'
 
+/**
+ * How wide the sidebar is drawn, as against how wide it was dragged.
+ *
+ * The dragged width is what it goes back to. What is beside it needs its own
+ * minimum, so a narrow window, a split or the Output panel shrinks the sidebar
+ * first, and only one that would fall under `SIDEBAR_MIN` is hidden.
+ */
+export function useSidebar(): { width: number; max: number; hidden: boolean } {
+  const wanted = useStore((s) => s.sidebarWidth)
+  const split = useStore((s) => !!s.companion)
+  const outputOpen = useStore((s) => s.outputOpen)
+  const [windowWidth, setWindowWidth] = React.useState(window.innerWidth)
+  React.useEffect(() => {
+    const update = (): void => setWindowWidth(window.innerWidth)
+    window.addEventListener('resize', update)
+    return () => window.removeEventListener('resize', update)
+  }, [])
+  const room = windowWidth - (split ? SPLIT_MIN : outputOpen ? OUTPUT_MIN_SPACE : SESSION_MIN)
+  const max = Math.max(SIDEBAR_MIN, room)
+  const hidden = (split || outputOpen) && room < SIDEBAR_MIN
+  // Hidden, it is only ever drawn as the drawer, which lies over the sessions
+  // and has nothing to make room for.
+  return { width: hidden ? wanted : Math.min(wanted, max), max, hidden }
+}
+
+/** One session, and two side by side. */
+const SESSION_MIN = 380
+const SPLIT_MIN = 686
+
 export function Sidebar(): React.ReactElement {
   const ready = useStore((s) => !!s.appInfo)
-  const width = useStore((s) => s.sidebarWidth)
+  const { width, max: maxWidth } = useSidebar()
   const projects = useStore((s) => s.config.projects)
   const newestWorkflow = useStore((s) => s.config.workflows?.[0]?.id)
   const showProjects = useStore((s) => s.showProjects)
@@ -18,26 +47,17 @@ export function Sidebar(): React.ReactElement {
   const openSearch = useStore((s) => s.openTranscriptSearch)
   const shortcuts = useStore((s) => s.openShortcuts)
   const appearance = useStore((s) => s.openAppearance)
-  const split = useStore((s) => !!s.companion)
   const openAddProject = useStore((s) => s.openAddProject)
   const setSidebarWidth = useStore((s) => s.setSidebarWidth)
-  const outputOpen = useStore((s) => s.outputOpen)
   const expandAll = useStore((s) => s.expandAllProjects)
   const expanded = useStore((s) => s.expanded)
   const fold = projects.some((p) => expanded[p.id])
-  const [windowWidth, setWindowWidth] = React.useState(window.innerWidth)
-  React.useEffect(() => {
-    const update = (): void => setWindowWidth(window.innerWidth)
-    window.addEventListener('resize', update)
-    return () => window.removeEventListener('resize', update)
-  }, [])
-  const maxWidth = Math.min(460, windowWidth - (split ? 686 : outputOpen ? OUTPUT_MIN_SPACE : 340))
   const resize = (next: number): void => setSidebarWidth(Math.min(maxWidth, next))
 
   const startResize = (e: React.MouseEvent): void => {
     e.preventDefault()
     const startX = e.clientX
-    const move = (ev: MouseEvent): void => resize(Math.min(width, maxWidth) + ev.clientX - startX)
+    const move = (ev: MouseEvent): void => resize(width + ev.clientX - startX)
     const up = (): void => {
       window.removeEventListener('mousemove', move)
       window.removeEventListener('mouseup', up)
@@ -123,8 +143,8 @@ export function Sidebar(): React.ReactElement {
         aria-label="Sidebar width"
         aria-orientation="vertical"
         tabIndex={0}
-        aria-valuenow={Math.min(width, maxWidth)}
-        aria-valuemin={232}
+        aria-valuenow={width}
+        aria-valuemin={SIDEBAR_MIN}
         aria-valuemax={maxWidth}
         title="Drag to resize · Double-click to reset"
         onDoubleClick={() => resize(316)}
@@ -132,7 +152,7 @@ export function Sidebar(): React.ReactElement {
         onKeyDown={(e) => {
           if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') {
             e.preventDefault()
-            resize(Math.min(width, maxWidth) + (e.key === 'ArrowLeft' ? -16 : 16))
+            resize(width + (e.key === 'ArrowLeft' ? -16 : 16))
           } else if (e.key === 'Home') resize(316)
         }}
       />

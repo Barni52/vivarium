@@ -5,6 +5,7 @@ export const CH = {
   // config / projects / sessions
   loadConfig: 'config:load',
   createProject: 'project:create',
+  missingPaths: 'project:missing-paths',
   updateProject: 'project:update',
   deleteProject: 'project:delete',
   addSession: 'session:add',
@@ -32,6 +33,8 @@ export const CH = {
   // What Enter does while a chat's turn runs (Config.chatBusySend). The same
   // kind of setting as the zoom, for the same reasons.
   setChatBusySend: 'config:set-chat-busy-send',
+  // The model new chats start on (Config.defaultChatModel).
+  setDefaultChatModel: 'config:set-default-chat-model',
   reorderProjects: 'project:reorder',
   // A drag inside one project: the new order, and which folder (if any) the
   // dragged session now sits in. One channel for both, because dropping a

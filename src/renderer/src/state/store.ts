@@ -55,7 +55,10 @@ import {
 export type AttentionKind = 'finished' | 'question'
 
 /** Container lifecycle operation currently in flight for a project. */
-export type ContainerOp = 'start' | 'stop' | 'restart'
+/** Below this a session row has no room left for its name. */
+export const SIDEBAR_MIN = 200
+
+export type ContainerOp = 'start' | 'stop' | 'restart' | 'recreate'
 
 export type DialogKind =
   | 'addProject'
@@ -216,8 +219,14 @@ export interface ChatSessionState {
   /** the process is up and the log is real */
   open: boolean
   opening: boolean
-  /** why the open failed: 'container-stopped' | 'docker-missing' | 'spawn-failed' */
+  /**
+   * Why there is no process: 'container-stopped' | 'docker-missing' |
+   * 'spawn-failed' | 'claude-missing' | 'folder-missing', or 'exited' for one
+   * that opened and then ended.
+   */
   reason?: string
+  /** what goes with it, e.g. the folder that is missing */
+  reasonDetail?: string
   /** the history read failed — a banner above the log, cleared only by a good read */
   historyError?: string
   /**
@@ -462,7 +471,7 @@ export interface AppState {
   /** Dragged width (px), or null for the default. Session-only like the sidebar's. */
   outputPanelWidth: number | null
   /** The short-lived line at the foot of the panel. */
-  outputNotice: { text: string; counts?: ChatLineCounts } | null
+  outputNotice: { text: string; counts?: ChatLineCounts; note?: string; failed?: boolean } | null
   /**
    * Text on its way into a chat's composer. The draft is local to `ChatView`, so
    * the panel leaves it here and that view takes it.
@@ -477,6 +486,8 @@ export interface AppState {
   editWorkflow: (draft?: Workflow) => void
   changeWorkflow: (change: WorkflowChange) => Promise<void>
   showProjects: boolean
+  /** the project just created: its row scrolls into view and lights up once */
+  revealProject: string | null
   setShowProjects: (show: boolean) => void
   companion: string | null
   focusRight: boolean
@@ -607,6 +618,7 @@ export interface AppState {
   /** what is in the search box; kept in the store so reopening restores it */
   transcriptQuery: string
   transcriptHostOnly: boolean
+  transcriptMatchCase: boolean
   transcriptPartial: boolean
   /** null until a search has actually run — [] genuinely means "no matches" */
   transcriptHits: TranscriptHit[] | null
@@ -664,7 +676,7 @@ export interface AppState {
   // transcript search
   openTranscriptSearch: () => void
   openLauncher: () => void
-  setTranscriptQuery: (q: string, hostOnly?: boolean) => void
+  setTranscriptQuery: (q: string, options?: { hostOnly?: boolean; matchCase?: boolean }) => void
   runTranscriptSearch: () => Promise<void>
   /** jump to the conversation a result names, with the term ready to find */
   openTranscriptHit: (hit: TranscriptHit) => void
@@ -763,6 +775,8 @@ export interface AppState {
   answerChat: (sessionId: string, requestId: string, answer: ChatAnswer) => Promise<void>
   setChatModel: (sessionId: string, model: string) => Promise<void>
   setChatEffort: (sessionId: string, effort: ChatEffort) => Promise<void>
+  /** the model new chats start on, in every project */
+  setDefaultChatModel: (model: string) => Promise<void>
   loadEarlier: (sessionId: string) => Promise<void>
   loadBody: (sessionId: string, entryId: string) => Promise<void>
   /** fetch the picture behind an image chip, once */
@@ -979,12 +993,18 @@ export const useStore = create<AppState>((set, get) => ({
   recentSessions: [],
   workflowDraft: null,
   showProjects: false,
+  revealProject: null,
   setShowProjects: (showProjects) => set({ showProjects }),
   editWorkflow: (draft) => set({ dialog: 'workflow', workflowDraft: draft ?? null }),
   changeWorkflow: async (change) => {
     const { config, lead } = await window.vivarium.changeWorkflow(change)
     get().adoptConfig(config)
-    set({ workflowDraft: null, dialog: null, showProjects: false, sidebarCollapsed: false })
+    set({
+      workflowDraft: null,
+      dialog: null,
+      // Show what was saved. Ungrouping leaves nothing to show.
+      ...(change.kind === 'remove' ? {} : { showProjects: false, sidebarCollapsed: false })
+    })
     if (lead) {
       get().endSplit()
       get().select(lead)
@@ -998,7 +1018,7 @@ export const useStore = create<AppState>((set, get) => ({
   compact: readPreference('compact') === true,
   expanded: {},
   foldedFolders: {},
-  sidebarWidth: typeof storedWidth === 'number' ? Math.max(232, Math.min(460, storedWidth)) : 316,
+  sidebarWidth: typeof storedWidth === 'number' ? Math.max(SIDEBAR_MIN, storedWidth) : 316,
   sidebarCollapsed: false,
   agentPanelWidth: null,
   bandsFolded: { agents: false, shells: false, questions: false },
@@ -1029,6 +1049,7 @@ export const useStore = create<AppState>((set, get) => ({
   volumeErrors: {},
   transcriptQuery: '',
   transcriptHostOnly: false,
+  transcriptMatchCase: false,
   transcriptPartial: false,
   transcriptHits: null,
   transcriptSearching: false,
@@ -1258,20 +1279,30 @@ export const useStore = create<AppState>((set, get) => ({
     set({ dialog: 'searchTranscripts', transcriptError: undefined })
   },
 
-  setTranscriptQuery: (transcriptQuery, transcriptHostOnly = get().transcriptHostOnly) =>
-    set({ transcriptQuery, transcriptHostOnly, transcriptHits: null, transcriptError: undefined, transcriptPartial: false }),
+  setTranscriptQuery: (transcriptQuery, options) =>
+    set((s) => ({
+      transcriptQuery,
+      transcriptHostOnly: options?.hostOnly ?? s.transcriptHostOnly,
+      transcriptMatchCase: options?.matchCase ?? s.transcriptMatchCase,
+      transcriptHits: null,
+      transcriptError: undefined,
+      transcriptPartial: false
+    })),
 
   runTranscriptSearch: async () => {
     const query = get().transcriptQuery.trim()
     if (!query || get().transcriptSearching) return
     const hostOnly = get().transcriptHostOnly
+    const matchCase = get().transcriptMatchCase
     // The box stays editable during a long grep. Never associate its new
     // contents with an answer (or failure) for a previous search.
     const current = (): boolean =>
-      get().transcriptQuery.trim() === query && get().transcriptHostOnly === hostOnly
+      get().transcriptQuery.trim() === query &&
+      get().transcriptHostOnly === hostOnly &&
+      get().transcriptMatchCase === matchCase
     set({ transcriptSearching: true, transcriptError: undefined, transcriptPartial: false, transcriptHits: null })
     try {
-      const res = await window.vivarium.searchTranscripts(query, hostOnly)
+      const res = await window.vivarium.searchTranscripts(query, hostOnly, matchCase)
       if (!current()) return
       set({
         transcriptPartial: !!res.dockerUnavailable,
@@ -1411,15 +1442,26 @@ export const useStore = create<AppState>((set, get) => ({
 
   runProjectDiff: async (projectId) => {
     const r = await window.vivarium.projectDiff(projectId)
-    if (!r.ok || !r.folder) return r
+    if (!r.ok || !r.folder) {
+      // The popover prints this itself. The project menu has gone by now.
+      if (get().dialog !== 'diffBase') {
+        set({ outputOpen: true, outputPreview: null, outputNotice: { text: r.message, failed: true } })
+      }
+      return r
+    }
     // The watcher refreshes the tree when changes.txt lands. This opens the
     // branch's folder and says what was written, so the result is on screen.
     const root = get().config.sharedOutputFolder?.replace(/[\\/]+$/, '') ?? ''
+    const left = r.uncommitted ?? 0
     set((s) => ({
       outputOpen: true,
       outputPreview: null,
       outputExpanded: { ...s.outputExpanded, [`${root}\\${r.folder}`]: true },
-      outputNotice: { text: `Wrote ${r.folder}/changes.txt`, counts: r.stats }
+      outputNotice: {
+        text: `Wrote ${r.folder}/changes.txt`,
+        counts: r.stats,
+        note: left ? `${left} uncommitted ${left === 1 ? 'file' : 'files'} not included` : undefined
+      }
     }))
     return r
   },
@@ -1555,8 +1597,10 @@ export const useStore = create<AppState>((set, get) => ({
       return { foldedFolders }
     }),
 
+  // Only the floor is held here. The ceiling is whatever the window and the
+  // panes beside it leave (`useSidebar`).
   setSidebarWidth: (n) => {
-    const sidebarWidth = Math.max(232, Math.min(460, n))
+    const sidebarWidth = Math.max(SIDEBAR_MIN, Math.round(n))
     set({ sidebarWidth })
     clearTimeout(widthTimer)
     widthTimer = setTimeout(() => remember('sidebarWidth', sidebarWidth), 180)
@@ -1908,7 +1952,7 @@ export const useStore = create<AppState>((set, get) => ({
         patch((c) => ({ ...c, error: e.error }))
         break
       case 'exit':
-        patch((c) => ({ ...c, open: false }))
+        patch((c) => ({ ...c, open: false, reason: 'exited' }))
         set((s) => {
           const live = { ...s.live }
           delete live[e.sessionId]
@@ -1943,7 +1987,16 @@ export const useStore = create<AppState>((set, get) => ({
       const base = s.chats[sessionId] ?? emptyChat()
       if (!res.ok || !res.state) {
         return {
-          chats: { ...s.chats, [sessionId]: { ...base, opening: false, open: false, reason: res.reason } }
+          chats: {
+            ...s.chats,
+            [sessionId]: {
+              ...base,
+              opening: false,
+              open: false,
+              reason: res.reason,
+              reasonDetail: res.message
+            }
+          }
         }
       }
       const st = res.state
@@ -2059,6 +2112,11 @@ export const useStore = create<AppState>((set, get) => ({
       return c ? { chats: { ...s.chats, [sessionId]: { ...c, effort } } } : {}
     })
     const config = await window.vivarium.chatSetEffort(sessionId, effort)
+    set({ config })
+  },
+
+  setDefaultChatModel: async (model) => {
+    const config = await window.vivarium.setDefaultChatModel(model)
     set({ config })
   },
 
@@ -2233,6 +2291,11 @@ export const useStore = create<AppState>((set, get) => ({
     set((s) => ({
       config,
       dialog: null,
+      // A project with no session is in no workflow, so the tab this was
+      // created from may have nowhere to show it.
+      showProjects: true,
+      sidebarCollapsed: false,
+      revealProject: created.id,
       expanded: { ...s.expanded, [created.id]: true }
     }))
     await get().refreshStates()
@@ -2255,7 +2318,7 @@ export const useStore = create<AppState>((set, get) => ({
     // running so the new mounts/image/port apply immediately. (A host project
     // never reads as running — it has no container to recreate.)
     if (wasRunning) {
-      await window.vivarium.recreateContainer(st.id)
+      await get().runContainerOp(st.id, 'recreate')
     }
     await get().refreshStates()
   },
@@ -2591,6 +2654,7 @@ export const useStore = create<AppState>((set, get) => ({
     try {
       if (op === 'stop') await window.vivarium.stopContainer(projectId)
       else if (op === 'start') await window.vivarium.startContainer(projectId)
+      else if (op === 'recreate') await window.vivarium.recreateContainer(projectId)
       else await window.vivarium.restartContainer(projectId)
     } catch (err) {
       // ipcRenderer.invoke wraps the real message in boilerplate — strip it.
@@ -2598,17 +2662,9 @@ export const useStore = create<AppState>((set, get) => ({
         /^Error invoking remote method '[^']*': (Error: )?/,
         ''
       )
+      // Until the next attempt: it says what to fix, and it used to be gone
+      // before it could be read.
       set((s) => ({ containerErrors: { ...s.containerErrors, [projectId]: msg } }))
-      // Transient feedback, not persistent state: revert the red square to the
-      // plain running/stopped indicator after a few seconds.
-      setTimeout(() => {
-        set((s) => {
-          if (s.containerErrors[projectId] !== msg) return {}
-          const containerErrors = { ...s.containerErrors }
-          delete containerErrors[projectId]
-          return { containerErrors }
-        })
-      }, 8000)
     } finally {
       set((s) => {
         const containerOps = { ...s.containerOps }

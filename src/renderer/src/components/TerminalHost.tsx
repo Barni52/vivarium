@@ -124,20 +124,6 @@ export function TerminalHost(): React.ReactElement {
     setAvailable(el.clientWidth)
     return () => ro.disconnect()
   }, [])
-  // Switching via Ctrl+Tab must not leave the caret in the other visible
-  // pane. Pointer focus already lands in the intended editor.
-  React.useEffect(() => {
-    const el = root.current
-    if (!selected || !el) return
-    const state = useStore.getState()
-    const lead = state.config.workflows?.some((w) => w.lead === selected)
-    const fromOtherPane = document.activeElement?.closest('.session-pane[data-active=false]')
-    if (state.dialog || (!lead && !fromOtherPane)) return
-    if (lead && document.activeElement?.closest('.session-pane[data-active=true]')) return
-    el.querySelector<HTMLTextAreaElement>('.session-pane[data-active=true] .draft-field textarea')?.focus({
-      preventScroll: true
-    })
-  }, [selected])
   const split = !!companion && !!selected && available >= 686
   const bounded = (px: number): number => Math.min(available - 343, Math.max(343, px))
   const edge = bounded(available * ratio)
@@ -150,6 +136,34 @@ export function TerminalHost(): React.ReactElement {
       selected === session.id ||
       (split && companion === session.id)
   )
+
+  // Whichever way a chat was opened, what you type next goes to it. A terminal
+  // takes the caret by itself (TerminalView).
+  const dialog = useStore((s) => s.dialog)
+  const renaming = useStore((s) => s.editingSessionId ?? s.editingFolderId)
+  const drawn = liveViews.some(({ project, session }) =>
+    session.id === selected && (onHost(project, session) || !!states[project.id]?.running || !!live[session.id])
+  )
+  const focused = React.useRef<string | null>(null)
+  React.useEffect(() => {
+    if (!selected || !drawn || dialog || renaming) return
+    // Just after: the drawer this may have been picked from is still open, and
+    // holds the panes inert, until its own effect has run. Not a frame, which a
+    // covered window gets once a second.
+    const timer = setTimeout(() => {
+      const pane = root.current?.querySelector('.session-pane[data-active=true]')
+      const at = document.activeElement
+      const moved = focused.current !== selected
+      focused.current = selected
+      // A button you clicked elsewhere keeps the focus once this chat has had it.
+      if (!pane || pane.contains(at) || (!moved && at !== document.body)) return
+      // An open question's card comes first in the pane, and is what to answer.
+      pane
+        .querySelector<HTMLElement>('[data-question], .draft-field textarea')
+        ?.focus({ preventScroll: true })
+    })
+    return () => clearTimeout(timer)
+  }, [selected, drawn, companion, dialog, renaming])
 
   return (
     <div ref={root} data-terminal-host className="session-canvas">
@@ -291,18 +305,29 @@ function StoppedPlaceholder({
   project: Project
   session: Session
 }): React.ReactElement {
-  const togglePower = useStore((s) => s.togglePower)
-  const [starting, setStarting] = React.useState(false)
+  const run = useStore((s) => s.runContainerOp)
+  const op = useStore((s) => s.containerOps[project.id])
+  const error = useStore((s) => s.containerErrors[project.id])
   const kind = typeLabel(session.type).toLowerCase()
+  const starting = !!op && op !== 'stop'
 
-  const start = async (): Promise<void> => {
-    setStarting(true)
-    try {
-      await togglePower(project.id) // container is stopped → this starts it
-    } finally {
-      setStarting(false)
-    }
-  }
+  // A first start builds an image and updates Claude Code, which is minutes. The
+  // terminals that would show it are not up yet, so the newest line goes here.
+  const [progress, setProgress] = React.useState('')
+  React.useEffect(
+    () =>
+      window.vivarium.onContainerOutput((e) => {
+        if (e.projectId !== project.id) return
+        const line = e.data
+          .replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '')
+          .split(/[\r\n]+/)
+          .map((l) => l.replace(/^(==>|\[vivarium\])\s*/, '').trim())
+          .filter(Boolean)
+          .pop()
+        if (line) setProgress(line)
+      }),
+    [project.id]
+  )
 
   return (
     <div
@@ -335,18 +360,44 @@ function StoppedPlaceholder({
         <TypeIcon type={session.type} size={26} />
       </div>
       <div style={{ display: 'flex', flexDirection: 'column', gap: 7, alignItems: 'center' }}>
-        <div style={{ fontSize: 15, fontWeight: 600, color: 'var(--fg)' }}>Container stopped</div>
-        <div style={{ fontSize: 12.5, color: 'var(--muted)', maxWidth: 380, lineHeight: 1.55 }}>
-          Start <b style={{ color: 'var(--fg)' }}>{project.name}</b>’s container to open this {kind}.
+        <div style={{ fontSize: 15, fontWeight: 600, color: 'var(--fg)' }}>
+          {starting ? 'Starting container' : error ? 'Container did not start' : 'Container stopped'}
         </div>
+        {!starting && error ? (
+          <div
+            role="alert"
+            style={{
+              fontSize: 12.5,
+              color: 'var(--danger)',
+              maxWidth: 520,
+              lineHeight: 1.55,
+              overflowWrap: 'anywhere',
+              userSelect: 'text'
+            }}
+          >
+            {error}
+          </div>
+        ) : (
+          <div style={{ fontSize: 12.5, color: 'var(--muted)', maxWidth: 520, lineHeight: 1.55 }}>
+            {starting ? (
+              <span style={{ fontFamily: MONO, fontSize: 11.5, overflowWrap: 'anywhere' }}>
+                {progress || 'Waiting for Docker…'}
+              </span>
+            ) : (
+              <>
+                Start <b style={{ color: 'var(--fg)' }}>{project.name}</b>’s container to open this {kind}.
+              </>
+            )}
+          </div>
+        )}
       </div>
       <button
-        onClick={() => void start()}
-        disabled={starting}
+        onClick={() => void run(project.id, 'start')}
+        disabled={!!op}
         className="control-button"
         data-tone="primary"
       >
-        {starting ? 'Starting…' : 'Start container'}
+        {starting ? 'Starting…' : error ? 'Try again' : 'Start container'}
       </button>
     </div>
   )
